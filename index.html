@@ -351,7 +351,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-17-001';
+const VERSION = 'v2026-12-17-002';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -842,7 +842,7 @@ function renderCases(){
       <td><div class="req">${esc((c.request||'').slice(0,90))}${(c.request||'').length>90?'…':''}</div>${c.newAddress?`<div class="mute">➜ ${esc(c.newAddress)}</div>`:''}${c.newPhone?`<div class="mute">☎ ${esc(c.newPhone)}</div>`:''}</td>
       <td><span class="rs rs-${esc(c.resp||'未判定')}">${esc(c.resp||'未判定')}</span></td>
       <td>${rw}${tks || '<span class="mute">—</span>'}</td>
-      <td><span class="tag st-${st}">${st}</span></td></tr>`;
+      <td><span class="tag st-${st}" title="${esc(st)}">${esc(stLabel(c))}</span></td></tr>`;
   }
   $('caseTbl').innerHTML = h;
   updateSelInfo();
@@ -905,7 +905,7 @@ function renderDrawer(){
   const c = getCase(DRAWER_ID); if(!c){ closeDrawer(); return; }
   const o = caseOrder(c);
   const st = caseStatus(c);
-  $('dTitle').innerHTML = `<span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span> ${esc(c.orderNo)} ${esc((o&&o.name)||c.reqName||'')} <span class="tag st-${st}">${st}</span>`;
+  $('dTitle').innerHTML = `<span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span> ${esc(c.orderNo)} ${esc((o&&o.name)||c.reqName||'')} <span class="tag st-${st}" title="${esc(st)}">${esc(stLabel(c))}</span>`;
   const sel = (arr, v, on) => `<select onchange="${on}">${arr.map(x=>`<option ${x===v?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
   let h = '';
   if(o){
@@ -2179,6 +2179,8 @@ function exportOrigFormat(onlyIssue){
 }
 
 /* ================= 給客戶看的狀態（v2026-12-17） ================= */
+// 資料不齊案件在畫面上也用給客戶的說法（待客戶回覆／補寄出貨中／已補寄），跟匯出的處理進度表一致
+const stLabel = c => c.type === '資料不齊' ? clientStatus(c) : caseStatus(c);
 function clientStatus(c){
   const ts = c.tasks || [];
   if(ts.some(t => t.kind === '歸倉')) return '客戶取消・已歸倉';
