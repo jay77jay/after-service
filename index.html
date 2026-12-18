@@ -351,7 +351,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-17-002';
+const VERSION = 'v2026-12-18-001';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -565,10 +565,85 @@ let _saveT = null;
 function saveMain(countChange=true){
   if(countChange) DB.meta.changes = (DB.meta.changes||0) + 1;
   clearTimeout(_saveT);
-  _saveT = setTimeout(() => kvSet('main', DB).catch(e => alert('儲存失敗：' + e)), 250);
+  _saveT = setTimeout(() => saveMainNow().catch(e => alert('儲存失敗：' + e)), 250);
   renderBackupInfo();
 }
-async function saveOrders(pid){ await kvSet('orders:' + pid, ORDERS[pid] || {}); }
+/* ===== 多分頁同步（v2026-12-18）=====
+   以前每個分頁各記一份全部案件、存檔整份覆蓋：舊分頁一存，別的分頁剛收到的案件就不見。
+   現在存檔在同一個資料庫交易裡：先讀最新的 → 逐筆合併（只有這個分頁改過的才用自己的）→ 寫回；存完通知其他分頁更新。
+   BASE＝這個分頁上次讀到／存好時的內容，用來分辨「哪幾筆是我改的」。 */
+const BASE = {cases:new Map(), projects:new Map(), settings:null, orders:{}};
+const SET_DEF = () => ({hctSplit:50, hctRemarkMode:'remark', sgTemplate:DEFAULT_SG});
+const snapBy = (arr, k) => new Map(arr.map(x => [x[k], JSON.stringify(x)]));
+let _merged = false;   // 這次合併有沒有帶進別的分頁的改動（有才重畫）
+function mergeBy(base, mine, stored, k){
+  const m = new Map(mine.map(x => [x[k], x])), s = new Set(), out = [];
+  for(const sv of stored){
+    const id = sv[k], b = base.get(id), mv = m.get(id), sj = JSON.stringify(sv); s.add(id);
+    if(!mv){ if(b == null){ out.push(sv); _merged = true; } continue; }      // 別人新增的留下；我刪掉的不帶回來
+    const mj = JSON.stringify(mv);
+    if(mj === sj){ out.push(mv); continue; }
+    const iChanged = mj !== b, theyNewer = sj !== b && String(sv.updatedAt || '') > String(mv.updatedAt || '');
+    if(iChanged && !theyNewer) out.push(mv); else { out.push(sv); _merged = true; }
+  }
+  for(const mv of mine){ const id = mv[k]; if(s.has(id)) continue; const b = base.get(id);
+    if(b == null || JSON.stringify(mv) !== b) out.push(mv); else _merged = true; }   // 我新增或改過的留下；別人刪掉的拿掉
+  return out;
+}
+function normMain(m){
+  (m.cases || []).forEach(c => (c.tasks||[]).forEach(t => { if(t.kind==='來回件' && t.state==='已完成') t.state = '已收回'; }));
+  m.settings = Object.assign(SET_DEF(), m.settings || {}); if(m.settings.sgTemplate === OLD_SG_V1 || m.settings.sgTemplate === OLD_SG_V2) m.settings.sgTemplate = DEFAULT_SG;
+  m.meta = Object.assign({lastBackupAt:null, changes:0}, m.meta || {}); return m;
+}
+function mergeMain(m){
+  if(!m) return; m = normMain(m);
+  DB.cases = mergeBy(BASE.cases, DB.cases, m.cases || [], 'id'); DB.projects = mergeBy(BASE.projects, DB.projects, m.projects || [], 'id');
+  if(BASE.settings == null || JSON.stringify(DB.settings) === BASE.settings){ if(JSON.stringify(m.settings) !== JSON.stringify(DB.settings)) _merged = true; DB.settings = m.settings; }
+  if(String(m.meta.lastBackupAt || '') > String(DB.meta.lastBackupAt || '')) DB.meta = m.meta;
+  else if(m.meta.lastBackupAt === DB.meta.lastBackupAt) DB.meta.changes = Math.max(DB.meta.changes || 0, m.meta.changes || 0);
+}
+const mainSnap = () => ({cases:snapBy(DB.cases, 'id'), projects:snapBy(DB.projects, 'id'), settings:JSON.stringify(DB.settings)});
+const orderSnap = pid => snapBy(Object.values(ORDERS[pid] || {}), 'orderNo');
+function mergeOrders(pid, stored){
+  const out = mergeBy(BASE.orders[pid] || new Map(), Object.values(ORDERS[pid] || {}), Object.values(stored || {}), 'orderNo');
+  ORDERS[pid] = Object.fromEntries(out.map(o => [o.orderNo, o]));
+}
+/* 一個讀寫交易做完「讀→合併→寫」；fn 必須是同步的。回傳 fn 的結果 */
+async function kvAtomic(keys, fn){
+  const d = await idb();
+  return new Promise((res, rej) => {
+    const tx = d.transaction('kv', 'readwrite'), st = tx.objectStore('kv'); let out, err;
+    const run = got => { try{ out = fn(got, (k, v) => st.put(v, k), k => st.delete(k)); }catch(e){ err = e; tx.abort(); } };
+    if(keys){ const got = new Map(); let n = keys.length; keys.forEach(k => { const q = st.get(k); q.onsuccess = () => { got.set(k, q.result); if(!--n) run(got); }; }); }
+    else { const kq = st.getAllKeys(), vq = st.getAll(); vq.onsuccess = () => run(new Map(kq.result.map((k, i) => [k, vq.result[i]]))); }
+    tx.oncomplete = () => res(out); tx.onabort = tx.onerror = () => rej(err || tx.error);
+  });
+}
+let AS_BC = null; try{ AS_BC = new BroadcastChannel('ezfun-aftersales'); }catch(e){}
+const tellTabs = () => { try{ AS_BC && AS_BC.postMessage('saved'); }catch(e){} };
+async function saveMainNow(){
+  _merged = false;
+  const snap = await kvAtomic(['main'], (got, put) => { mergeMain(got.get('main')); put('main', DB); return mainSnap(); });
+  Object.assign(BASE, snap); tellTabs(); if(_merged) softRender();
+}
+async function saveOrders(pid){
+  const snap = await kvAtomic(['orders:' + pid], (got, put) => { mergeOrders(pid, got.get('orders:' + pid)); put('orders:' + pid, ORDERS[pid]); return orderSnap(pid); });
+  BASE.orders[pid] = snap; tellTabs();
+}
+/* 還原備份「整個取代」用：不合併，直接以記憶體裡的為準 */
+async function saveForce(){
+  await kvAtomic(null, (got, put, del) => { for(const k of got.keys()) if(String(k).startsWith('orders:')) del(k); put('main', DB); for(const pid in ORDERS) put('orders:' + pid, ORDERS[pid]); });
+  Object.assign(BASE, mainSnap()); BASE.orders = {}; for(const pid in ORDERS) BASE.orders[pid] = orderSnap(pid); tellTabs();
+}
+/* 別的分頁有更新時重畫；正在打字就等離開欄位再畫，不洗掉打到一半的字 */
+let _needRender = false;
+function softRender(){
+  const a = document.activeElement;
+  if(a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/checkbox|radio|file|button/.test(a.type)))){ _needRender = true; return; }
+  _needRender = false; rebuildIndex(); renderAll();
+  if(DRAWER_ID){ if(getCase(DRAWER_ID)) renderDrawer(); else closeDrawer(); }
+}
+document.addEventListener('focusout', () => setTimeout(() => { if(_needRender) softRender(); }, 0));
 
 function rebuildIndex(){
   IDX = {order:{}, track:{}};
@@ -704,10 +779,9 @@ function caseProgress(c){
 /* ================= 初始化 ================= */
 async function init(){
   try{
-    const m = await kvGet('main');
-    if(m){ DB = Object.assign(DB, m); DB.settings = Object.assign({hctSplit:50, hctRemarkMode:'remark', sgTemplate:DEFAULT_SG}, m.settings||{}); DB.meta = Object.assign({lastBackupAt:null, changes:0}, m.meta||{}); if(DB.settings.sgTemplate === OLD_SG_V1 || DB.settings.sgTemplate === OLD_SG_V2) DB.settings.sgTemplate = DEFAULT_SG; }
-    for(const p of DB.projects){ ORDERS[p.id] = (await kvGet('orders:' + p.id)) || {}; }
-    DB.cases.forEach(c => (c.tasks||[]).forEach(t => { if(t.kind==='來回件' && t.state==='已完成') t.state = '已收回'; }));
+    const got = await kvAtomic(null, g => g); mergeMain(got.get('main'));
+    for(const p of DB.projects){ mergeOrders(p.id, got.get('orders:' + p.id)); BASE.orders[p.id] = orderSnap(p.id); }
+    Object.assign(BASE, mainSnap());
   }catch(e){ alert('讀取本機資料失敗：' + e); }
   rebuildIndex();
   try{ CUR = localStorage.getItem('as_cur') || ''; }catch(e){}
@@ -1647,14 +1721,13 @@ async function restoreBackup(file){
   if(data.app !== 'ezfun-aftersales') return alert('不是本工具的備份檔');
   const mode = prompt(`備份時間：${data.exportedAt}\n專案 ${data.main.projects.length} 個、案件 ${data.main.cases.length} 筆\n\n輸入 1 = 整個取代目前資料\n輸入 2 = 合併（同 ID 以備份檔為準）`, '2');
   if(mode === '1'){
-    for(const p of DB.projects) await kvDel('orders:'+p.id);
-    DB = Object.assign(DB, data.main); ORDERS = data.orders || {};
+    DB = Object.assign(DB, data.main); ORDERS = data.orders || {}; clearTimeout(_saveT); await saveForce();
   } else if(mode === '2'){
     for(const p of data.main.projects){ const i = DB.projects.findIndex(x=>x.id===p.id); if(i>=0) DB.projects[i] = p; else DB.projects.push(p); }
     for(const c of data.main.cases){ const i = DB.cases.findIndex(x=>x.id===c.id); if(i>=0) DB.cases[i] = c; else DB.cases.push(c); }
     for(const pid in data.orders) ORDERS[pid] = Object.assign(ORDERS[pid]||{}, data.orders[pid]);
   } else return;
-  for(const pid in ORDERS) await kvSet('orders:'+pid, ORDERS[pid]);
+  if(mode === '2') for(const pid in ORDERS) await saveOrders(pid);
   rebuildIndex(); saveMain(); renderAll(); toast('還原完成');
 }
 
@@ -2241,25 +2314,35 @@ function obApply(it){
   if(it.kind === 'tracking' && t && it.tracking){ t.tracking = it.tracking; t.state = '已寄出'; t.date = t.date || today(); addLog(c, `託運單號 ${it.tracking}`); return 'upd'; }
   return 'skip';
 }
-let _pulling = false;
-async function pullInbox(){
-  if(_pulling) return; _pulling = true;
+let _pulling = null, _pullAgain = false;
+function pullInbox(){   // 正在收的時候又被叫：收完再收一次，不漏
+  if(_pulling){ _pullAgain = true; return _pulling; }
+  return _pulling = pullOnce().finally(() => { _pulling = null; if(_pullAgain){ _pullAgain = false; return pullInbox(); } });
+}
+async function pullOnce(){
   try{
-    const keys = (await kvKeys()).filter(k => typeof k === 'string' && k.startsWith('inbox:')).sort();
-    if(!keys.length) return;
-    const n = {new:0, upd:0, miss:0};
-    for(const k of keys){ const it = await kvGet(k); if(it){ const r = obApply(it); if(n[r] != null) n[r]++; } }
-    for(const pid in ORDERS) if(DB.projects.some(p => p.id === pid)) await saveOrders(pid);
-    rebuildIndex(); DB.projects.forEach(p => p.orderCount = Object.keys(ORDERS[p.id]||{}).length);
-    await kvSet('main', DB);   // 先存再刪收件匣：中途關掉也不會漏
-    for(const k of keys) await kvDel(k);
-    DB.meta.changes = (DB.meta.changes||0) + keys.length; renderAll();
-    toast(`已從「同品項訂單批次整理」收到：新案件 ${n.new} 筆、更新 ${n.upd} 筆${n.miss ? `、${n.miss} 筆找不到原案件` : ''}`, 5000);
+    _merged = false;
+    // 讀最新、收件、刪收件匣在同一個交易：開好幾個分頁也只會收一次，中途關掉不會漏
+    const r = await kvAtomic(null, (got, put, del) => {
+      mergeMain(got.get('main'));
+      for(const pid in ORDERS) if(!DB.projects.some(p => p.id === pid)){ delete ORDERS[pid]; delete BASE.orders[pid]; }
+      DB.projects.forEach(p => mergeOrders(p.id, got.get('orders:' + p.id)));
+      const keys = [...got.keys()].filter(k => typeof k === 'string' && k.startsWith('inbox:')).sort(), n = {new:0, upd:0, miss:0};
+      if(!keys.length) return {n, keys, snap:got.get('main') ? {cases:snapBy(got.get('main').cases || [], 'id'), projects:snapBy(got.get('main').projects || [], 'id'), settings:JSON.stringify(got.get('main').settings)} : null,
+        os:Object.fromEntries(DB.projects.map(p => [p.id, snapBy(Object.values(got.get('orders:' + p.id) || {}), 'orderNo')]))};
+      keys.forEach(k => { const it = got.get(k), x = it && obApply(it); if(n[x] != null) n[x]++; });
+      DB.projects.forEach(p => { p.orderCount = Object.keys(ORDERS[p.id] || {}).length; put('orders:' + p.id, ORDERS[p.id] || {}); });
+      DB.meta.changes = (DB.meta.changes || 0) + keys.length; put('main', DB); keys.forEach(del);
+      return {n, keys, snap:mainSnap(), os:Object.fromEntries(DB.projects.map(p => [p.id, orderSnap(p.id)]))};
+    });
+    if(r.snap) Object.assign(BASE, r.snap); Object.assign(BASE.orders, r.os);
+    if(r.keys.length || _merged){ rebuildIndex(); softRender(); }
+    if(r.keys.length){ tellTabs(); const n = r.n;
+      toast(`已從「同品項訂單批次整理」收到：新案件 ${n.new} 筆、更新 ${n.upd} 筆${n.miss ? `、${n.miss} 筆找不到原案件` : ''}`, 5000); }
   }catch(e){ console.error(e); }
-  finally{ _pulling = false; }
 }
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') pullInbox(); });
-try{ new BroadcastChannel('ezfun-aftersales').onmessage = () => pullInbox(); }catch(e){}
+if(AS_BC) AS_BC.onmessage = () => pullInbox();
 
 /* ================= 搬家提示：舊的本機檔（file://）（v2026-12-17） ================= */
 const NEW_HOME = 'https://jay77jay.github.io/after-service/';
