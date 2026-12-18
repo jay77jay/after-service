@@ -151,6 +151,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
     </div>
     <div id="respStats" style="display:none;margin-top:10px"></div>
   </div>
+  <div id="stashBox"></div>
   <div class="tw"><table class="t" id="caseTbl"></table></div>
 </section>
 
@@ -351,7 +352,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-18-001';
+const VERSION = 'v2026-12-18-002';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -890,8 +891,15 @@ function filteredCases(){
     .sort((a,b) => (b.receivedAt||'').localeCompare(a.receivedAt||'') || (b.createdAt||'').localeCompare(a.createdAt||''));
 }
 function resetFilter(){ F = {kpi:'open', type:'', resp:'', res:'', q:'', from:'', to:'', clients:new Set()}; $('fType').value=''; $('fResp').value=''; $('fRes').value=''; $('fQ').value=''; $('fFrom').value=''; $('fTo').value=''; renderCases(); }
+/* 暫存區盤點：資料不齊、已經包好但還沒寄出也沒歸倉的包裹 */
+function renderStash(){
+  const L = scopeCases().filter(c => c.type === '資料不齊' && !['已補寄','客戶取消・已歸倉','已處理完成'].includes(clientStatus(c))), tot = new Map(), items = c => (c.ob||{}).items || (caseOrder(c)||{}).contents || '';
+  L.forEach(c => items(c).split(/[、\n]/).map(x => x.trim()).filter(Boolean).forEach(x => { const m = x.match(/^(.*?)\s*[×xX*]\s*(\d+)$/), k = m ? m[1] : x; tot.set(k, (tot.get(k)||0) + (m ? +m[2] : 1)); }));
+  $('stashBox').innerHTML = !L.length ? '' : `<details class="card" style="margin:0 0 10px;padding:8px 12px"><summary style="cursor:pointer"><b>📦 暫存區還有 ${L.length} 包</b>（資料不齊、已包好還沒寄，盤點時要加回來）${tot.size ? '：' + [...tot].map(([k,q]) => `${esc(k)}×${q}`).join('、') : ''}</summary>
+    <table class="t" style="margin-top:6px"><tr><th>專案</th><th>貼紙單序</th><th>訂單編號</th><th>收件人</th><th>商品</th><th>狀態</th></tr>${L.map(c => `<tr><td>${esc((DB.projects.find(p => p.id === c.pid)||{}).name||'')}</td><td>${esc(String(c.obSeq || (caseOrder(c)||{}).seq || ''))}</td><td>${esc(c.orderNo)}</td><td>${esc((caseOrder(c)||{}).name || c.reqName || '')}</td><td>${esc(items(c))}</td><td>${esc(clientStatus(c))}</td></tr>`).join('')}</table></details>`;
+}
 function renderCases(){
-  renderClientChips();
+  renderClientChips(); renderStash();
   const all = scopeCases();
   const K = [['open','未完成','k-pri'],['todo','待處理','k-warn'],['decide','待決定後續','k-bad'],['out','待寄出','k-vio'],['ret','待回收','k-vio'],['bad','異常','k-bad'],['done','已完成','k-ok'],['all','全部',''],['cancel','已取消','']];
   $('kpis').innerHTML = K.map(([k,l,cl]) => `<div class="kpi ${cl} ${F.kpi===k?'on':''}" onclick="F.kpi='${k}';renderCases()"><b>${all.filter(c=>kpiMatch(c,k)).length}</b><span>${l}</span></div>`).join('');
@@ -2287,31 +2295,40 @@ function obEnsureOrder(p, it){
   if(!O[it.orderNo]) O[it.orderNo] = {orderNo:it.orderNo, seq:String(it.seq||''), name:it.name||'', phone:normPhone(it.phone||''), address:it.address||it.store||'', tracking:'', contents:it.items||'', carrier:it.carrier||'', createdAt:it.at||nowIso(), sender:p.sender||p.client||'', manual:true, fromOB:true, station:{}, history:[]};
   return O[it.orderNo];
 }
+/* 案件代號：自動建的用 sourceKey，人工建的資料不齊案件用 id:… */
+const obCase = k => DB.cases.find(x => x.sourceKey === k) || (String(k).startsWith('id:') ? DB.cases.find(x => 'id:' + x.id === k) : null);
 function obApply(it){
   if(it.kind === 'problem'){
+    const ex = obCase(it.key);
+    if(ex){ if(it.out) ex.ob = {...(ex.ob||{}), out:true}; if(it.reason && ex.typeLabel !== it.reason){ addLog(ex, `問題更新：${it.reason}`); ex.typeLabel = it.reason; ex.request = `${it.carrier||''}｜${it.reason}`; } return 'same'; }
     const p = obProject(it); obEnsureOrder(p, it);
-    const ex = DB.cases.find(c => c.sourceKey === it.key);
-    if(ex){ if(it.reason && ex.typeLabel !== it.reason){ addLog(ex, `問題更新：${it.reason}`); ex.typeLabel = it.reason; ex.request = `${it.carrier||''}｜${it.reason}`; } return 'same'; }
     const c = makeCase({pid:p.id, orderNo:it.orderNo, type:'資料不齊', typeLabel:it.reason||'資料不齊', resp:'消費者', receivedAt:(it.at||today()).slice(0,10),
-      request:`${it.carrier||''}｜${it.reason||''}`, reqName:it.name||'', reqPhone:it.phone||'', source:'ob', sourceKey:it.key, obSeq:it.seq});
+      request:`${it.carrier||''}｜${it.reason||''}`, reqName:it.name||'', reqPhone:it.phone||'', source:'ob', sourceKey:it.key, obSeq:it.seq,
+      ob:{email:it.email||'', address:it.address||'', store:it.store||'', carrier:it.carrier||'', items:it.items||'', out:it.out}});   // ob.out：第一次有沒有進過出庫單（沒記錄＝當成已經扣過庫存）
     DB.cases.push(c); return 'new';
   }
-  const c = DB.cases.find(x => x.sourceKey === it.key);
+  let c = obCase(it.key);
+  if(!c && it.kind === 'reship' && it.old){ obApply(it.old); c = obCase(it.key); }   // 舊專案標記過、還沒建案件的：補建
   if(!c) return 'miss';
+  if(it.kind === 'cancel'){   // 補單那邊改成「不是補寄」：退回待客戶回覆
+    const t = (c.tasks||[]).find(x => x.kind === '寄出' && x.state === '已建單' && !x.tracking); if(!t || (c.ob||{}).by !== it.byPid) return 'skip';
+    t.state = KINDS['寄出'].states[0]; t.date = ''; t.remark = ''; c.ob = {...c.ob, by:'', newNo:''}; addLog(c, '取消補寄（補單那份改成不是這一單）'); return 'upd';
+  }
   let t = (c.tasks||[]).find(x => KINDS[x.kind].out && !taskDone(x));
   if(!t && it.kind === 'reship'){ t = newTask(c, '寄出'); (c.tasks = c.tasks || []).push(t); }
   if(it.kind === 'reship'){
-    const o = caseOrder(c) || {};
+    const o = caseOrder(c) || {}; c.ob = {...(c.ob||{}), by:it.byPid||'', newNo:it.newOrderNo||'', out:it.out === undefined ? (c.ob||{}).out : it.out};
     if(it.name && it.name !== o.name) c.newName = it.name;
     if(it.phone && normPhone(it.phone) !== o.phone) c.newPhone = normPhone(it.phone);
     const addr = it.address || it.store || '';
     if(addr && addr !== o.address) c.newAddress = addr;
     Object.assign(t, {name:it.name||t.name, phone:normPhone(it.phone||t.phone), address:addr||t.address, state:'已建單', date:(it.at||today()).slice(0,10),
       remark:[it.batch, it.carrier, it.newOrderNo && it.newOrderNo !== c.orderNo ? `新訂單編號 ${it.newOrderNo}` : ''].filter(Boolean).join('・')});
-    addLog(c, `${it.batch||'追加批'}補寄（${it.carrier||''}${it.store ? ' ' + it.store : ''}），沿用單序 ${it.seq||''}`);
+    addLog(c, `${it.batch||'追加批'}補寄（${it.carrier||''}${it.store ? ' ' + it.store : ''}），${it.newSeq ? `當天單序 ${it.newSeq}` : `沿用單序 ${it.seq||''}`}`);
     return 'upd';
   }
-  if(it.kind === 'tracking' && t && it.tracking){ t.tracking = it.tracking; t.state = '已寄出'; t.date = t.date || today(); addLog(c, `託運單號 ${it.tracking}`); return 'upd'; }
+  if(it.kind === 'tracking' && !t) t = (c.tasks||[]).find(x => KINDS[x.kind].out && x.byOb);   // 單號更正
+  if(it.kind === 'tracking' && t && it.tracking){ if(t.tracking === it.tracking) return 'skip'; t.byOb = true; t.tracking = it.tracking; t.state = '已寄出'; t.date = t.date || today(); addLog(c, `託運單號 ${it.tracking}`); return 'upd'; }
   return 'skip';
 }
 let _pulling = null, _pullAgain = false;
