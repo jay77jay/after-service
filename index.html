@@ -100,6 +100,13 @@ table.t tr.sel td{background:#eef4ff}
 .resptbl th:first-child,.resptbl td:first-child{text-align:left}
 .empty{padding:40px;text-align:center;color:var(--mute)}
 pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;font-size:12px;max-height:300px;overflow:auto}
+.callbox{border:1px solid #f0b7a8;border-left:4px solid #bc4c00;border-radius:8px;padding:10px 12px;margin-bottom:12px;background:#fffaf7}
+.callbox h3{margin:0 0 6px;font-size:15px}
+.callrow{border-top:1px dashed var(--line);padding:5px 0;font-size:13px}
+.callnow{font-size:14px;font-weight:700;margin:6px 0}
+.due{display:inline-block;padding:1px 7px;border-radius:10px;font-size:12px;white-space:nowrap;border:1px solid var(--line);background:#fafbfc;color:#333}
+.due.today{background:#ffe3c2;border-color:#e08a2e;color:#7a3d00;font-weight:700}
+.due.over{background:var(--bad-soft);border-color:#ff8182;color:var(--bad);font-weight:700}
 @media (max-width:760px){.grid2,.grid3{grid-template-columns:1fr} main{padding:10px}}
 </style>
 </head>
@@ -151,6 +158,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
     </div>
     <div id="respStats" style="display:none;margin-top:10px"></div>
   </div>
+  <div id="callBox"></div>
   <div id="stashBox"></div>
   <div class="tw"><table class="t" id="caseTbl"></table></div>
 </section>
@@ -352,7 +360,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-18-002';
+const VERSION = 'v2026-12-22-001';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -366,6 +374,8 @@ function caseResolution(c){
   const ts = c.tasks || [];
   const has = k => ts.some(t => t.kind === k);
   let v = '';
+  const cs = callStage(c);
+  if(cs && CALL_RES[cs.k]) return {v:CALL_RES[cs.k], auto:true};
   if(c.cancelled) v = '';
   else if(has('歸倉')) v = '歸倉';
   else if(has('來回件')) v = c.type === '換貨' ? '換貨（來回件）' : '補寄＋收回';
@@ -672,6 +682,8 @@ function caseStatus(c){
   if(c.cancelled) return '已取消';
   if(c.closed) return '已結案';
   const ts = c.tasks || [];
+  const cs = callStage(c);   // 物流來電還沒處理完：不會因為舊任務都做完就變成已完成
+  if(cs && !ts.some(taskBad)) return cs.k === 'tell' && !ts.some(t => !taskDone(t)) ? '待處理' : '處理中';
   if(!ts.length) return '待處理';
   if(ts.some(taskBad)) return '異常';
   if(ts.every(taskDone)) return '已完成';
@@ -743,6 +755,56 @@ function newTask(c, kind){
 }
 function addLog(c, m){ (c.log = c.log || []).push({t:nowIso(), m}); c.updatedAt = nowIso(); }
 
+/* ================= 物流來電（v2026-12-22） =================
+   c.calls = [{id, date 來電日, hold 保留到哪天, reason, note 內部說明, tracking, told 通知文字複製日, reply:{k, date, place, when}}]，每次來電一筆，只看最後一筆決定現在該做什麼。
+   舊案件沒有 calls，全部照原本的規則。 */
+const CALL_REASONS = ['聯繫不上收件人','地址有誤','收件人拒收','客人要求改時間','其他'];
+const CALL_ASK = {
+  '聯繫不上收件人':'回覆可聯絡的電話與方便收件的時間', '地址有誤':'回覆正確的收件地址', '收件人拒收':'回覆客人是否還要收這件包裹',
+  '客人要求改時間':'回覆方便收件的時間', '其他':'回覆要怎麼處理'};
+const CALL_RES = {back:'待決定', drop:'歸倉', pickup:'客人自取', tell:'待決定', wait:'待決定', expired:'待決定'};
+const FREIGHTS = ['向廠商收','自行吸收','向物流反映','待確認'];
+const lastCall = c => (c.calls||[])[(c.calls||[]).length - 1] || null;
+const freightAuto = c => ({'消費者':'向廠商收','品牌方/商品':'向廠商收','倉庫作業疏失':'自行吸收','物流':'向物流反映'})[c.resp] || '待確認';
+const freightOf = c => c.freight || freightAuto(c);
+/** 現在卡在哪一步；null＝不用再追（沒有來電、已結案、已通知再配送、已重寄） */
+function callStage(c){
+  const L = lastCall(c); if(!L || c.closed || c.cancelled) return null;
+  const ts = c.tasks || [], r = L.reply && L.reply.k;
+  if(ts.some(t => t.kind === '歸倉')) return null;
+  if(c.returnedToWh && c.returnedToWh >= L.date){
+    if(ts.some(t => KINDS[t.kind].out && (['待安排','已建單'].includes(t.state) || (t.state !== '退回' && (t.date||'') >= c.returnedToWh)))) return null;
+    return {k:'back', label: r === '不要了' ? '包裹已退回，請歸倉' : '包裹已退回，等廠商決定重寄或歸倉', client:'包裹已退回，待客戶決定', hold:''};
+  }
+  if(r === '不要了') return {k:'drop', label:'客人不要了，等包裹退回', client:'客人不要了，等包裹退回', hold:''};
+  if(r === '客人自取') return {k:'pickup', label:`等客人自取${L.reply.place ? '（' + L.reply.place + '）' : ''}`, client:'等客人自取', hold:L.reply.when || L.hold};
+  if(r === '再配送'){ const t = ts.find(t => t.kind === '通知站所' && t.callId === L.id); return t && !taskDone(t) ? {k:'notify', label:'廠商已回覆，要通知物流再配送', client:'處理中', hold:L.hold} : null; }
+  if(L.hold && L.hold < today()) return {k:'expired', label:'已過保留期限，等包裹退回', client:'待客戶回覆（已過保留期限）', hold:L.hold};
+  return L.told ? {k:'wait', label:'等廠商回覆', client:'待客戶回覆', hold:L.hold} : {k:'tell', label:'還沒通知廠商', client:'待客戶回覆', hold:L.hold};
+}
+const dueCls = d => !d ? '' : d < today() ? 'over' : d === today() ? 'today' : '';
+function dueTag(d, word='保留到'){ if(!d) return ''; const k = dueCls(d); return `<span class="due ${k}">${word}${md(d)}${k === 'over' ? '・已過期' : k === 'today' ? '・今天到期' : ''}</span>`; }
+function callText(L){
+  const r = L.reply, d = r ? md(r.date) : '';
+  return `${md(L.date)}物流來電：${L.reason}${L.hold ? `，保留到${md(L.hold)}` : ''}` + (!r ? '' : r.k === '再配送' ? `；${d}客人要再配送` : r.k === '客人自取' ? `；${d}客人要自取${r.place ? '（' + r.place + '）' : ''}${r.when ? ' ' + md(r.when) : ''}` : r.k === '不要了' ? `；${d}客人不要了` : `；${d}確認已送達`);
+}
+function addCall(c, d){
+  const L = {id:d.id || uid(), date:d.date || today(), hold:d.hold || '', reason:CALL_REASONS.includes(d.reason) ? d.reason : '其他', note:d.note || '', tracking:d.tracking || ''};
+  (c.calls = c.calls || []).push(L);
+  if(!c.request || /^物流來電：/.test(c.request)) c.request = `物流來電：${L.reason}${L.hold ? `，保留到 ${md(L.hold)}` : ''}`;
+  if((c.resp||'未判定') === '未判定') c.resp = L.reason === '其他' ? suggestResp('配送異常', L.note) : '消費者';
+  addLog(c, `${md(L.date)} 物流來電：${L.reason}${L.hold ? `，保留到 ${md(L.hold)}` : ''}${L.note ? `（${L.note}）` : ''}`);
+  return L;
+}
+/** 給廠商的 LINE 文字：不放電話、地址 */
+function callLine(c){
+  const L = lastCall(c), o = caseOrder(c) || {}, by = L.hold ? addDays(L.hold, -1) : '', why = L.reason === '其他' ? '配送有狀況' : L.reason;
+  const over = L.hold && L.hold < today();
+  return ['您好，以下訂單物流通知' + why + '：', `訂單編號：${c.orderNo}`, `收件人：${o.name || c.reqName || ''}`, L.tracking || o.tracking ? `託運單號：${L.tracking || o.tracking}` : '',
+    !L.hold ? '' : over ? `包裹保留到 ${md(L.hold)}，已經過期，可能會退回倉庫。` : `包裹預計保留到 ${md(L.hold)}，逾期會退回倉庫。`,
+    `再麻煩協助聯絡客人，並${!by || over ? '盡快' : by <= today() ? '於今天' : `於 ${md(by)} 前`}${CALL_ASK[L.reason] || CALL_ASK['其他']}，謝謝！`].filter(Boolean).join('\n');
+}
+
 function taskText(t){
   const d = md(t.date);
   switch(t.kind){
@@ -772,6 +834,7 @@ function taskText(t){
 function caseProgress(c){
   const parts = (c.tasks||[]).map(taskText);
   if(c.returnedToWh) parts.unshift(`${md(c.returnedToWh)}包裹退回倉庫`);
+  if((c.calls||[]).length) parts.unshift(...c.calls.map(callText));
   if(c.cancelled) parts.push('已取消');
   else if(c.closed) parts.push('已結案');
   return parts;
@@ -879,7 +942,7 @@ function kpiMatch(c, k){
 }
 function caseSearchText(c){
   const o = caseOrder(c) || {};
-  return [c.orderNo, c.reqName, c.reqPhone, c.newPhone, c.newAddress, c.request, c.notes, c.typeLabel, o.name, o.phone, o.tracking, o.address, o.contents, String(o.seq||''),
+  return [c.orderNo, c.reqName, c.reqPhone, c.newPhone, c.newAddress, c.request, c.notes, c.typeLabel, o.name, o.phone, o.tracking, o.address, o.contents, String(o.seq||''), ...(c.calls||[]).map(L => [L.tracking, L.reason, L.note].join(' ')),
     ...(c.tasks||[]).map(t => [t.tracking, t.retTracking, t.name, t.phone, t.contents, t.retContents, t.remark].join(' '))].join(' ').toLowerCase();
 }
 function filteredCases(){
@@ -891,6 +954,13 @@ function filteredCases(){
     .sort((a,b) => (b.receivedAt||'').localeCompare(a.receivedAt||'') || (b.createdAt||'').localeCompare(a.createdAt||''));
 }
 function resetFilter(){ F = {kpi:'open', type:'', resp:'', res:'', q:'', from:'', to:'', clients:new Set()}; $('fType').value=''; $('fResp').value=''; $('fRes').value=''; $('fQ').value=''; $('fFrom').value=''; $('fTo').value=''; renderCases(); }
+/* 物流來電待追蹤：不管目前選哪個專案都列出來，免得漏掉快到期的 */
+function renderCalls(){
+  const L = DB.cases.map(c => ({c, s:callStage(c)})).filter(x => x.s).sort((a,b) => (a.s.hold||'9999').localeCompare(b.s.hold||'9999') || (a.c.receivedAt||'').localeCompare(b.c.receivedAt||''));
+  const n = k => L.filter(x => dueCls(x.s.hold) === k).length, t = n('today'), o = n('over');
+  $('callBox').innerHTML = !L.length ? '' : `<div class="card" style="padding:10px 14px"><h3 style="margin:0 0 6px">📞 物流來電待追蹤 ${L.length} 件 ${o ? `<span class="due over">已過期 ${o}</span>` : ''} ${t ? `<span class="due today">今天到期 ${t}</span>` : ''} <span class="mute" style="font-weight:400">全部專案都列在這裡，點一下打開</span></h3>
+    <div style="overflow-x:auto"><table class="t"><tr><th>期限</th><th>現在要做什麼</th><th>專案</th><th>訂單編號</th><th>收件人</th><th>託運單號</th><th>原因</th></tr>${L.map(({c,s}) => { const q = lastCall(c), r = caseOrder(c)||{}; return `<tr class="click" onclick="openCase('${c.id}')"><td>${dueTag(s.hold, s.k === 'pickup' ? '自取 ' : '') || '<span class="mute">—</span>'}</td><td><b>${esc(s.label)}</b></td><td class="mute">${esc(projName(c.pid))}</td><td>${esc(c.orderNo)}</td><td>${esc(r.name || c.reqName || '')}</td><td>${esc(q.tracking || r.tracking || '')}</td><td>${esc(q.reason)}</td></tr>`; }).join('')}</table></div></div>`;
+}
 /* 暫存區盤點：資料不齊、已經包好但還沒寄出也沒歸倉的包裹 */
 function renderStash(){
   const L = scopeCases().filter(c => c.type === '資料不齊' && !['已補寄','客戶取消・已歸倉','已處理完成'].includes(clientStatus(c))), tot = new Map(), items = c => (c.ob||{}).items || (caseOrder(c)||{}).contents || '';
@@ -899,7 +969,7 @@ function renderStash(){
     <table class="t" style="margin-top:6px"><tr><th>專案</th><th>貼紙單序</th><th>訂單編號</th><th>收件人</th><th>商品</th><th>狀態</th></tr>${L.map(c => `<tr><td>${esc((DB.projects.find(p => p.id === c.pid)||{}).name||'')}</td><td>${esc(String(c.obSeq || (caseOrder(c)||{}).seq || ''))}</td><td>${esc(c.orderNo)}</td><td>${esc((caseOrder(c)||{}).name || c.reqName || '')}</td><td>${esc(items(c))}</td><td>${esc(clientStatus(c))}</td></tr>`).join('')}</table></details>`;
 }
 function renderCases(){
-  renderClientChips(); renderStash();
+  renderClientChips(); renderCalls(); renderStash();
   const all = scopeCases();
   const K = [['open','未完成','k-pri'],['todo','待處理','k-warn'],['decide','待決定後續','k-bad'],['out','待寄出','k-vio'],['ret','待回收','k-vio'],['bad','異常','k-bad'],['done','已完成','k-ok'],['all','全部',''],['cancel','已取消','']];
   $('kpis').innerHTML = K.map(([k,l,cl]) => `<div class="kpi ${cl} ${F.kpi===k?'on':''}" onclick="F.kpi='${k}';renderCases()"><b>${all.filter(c=>kpiMatch(c,k)).length}</b><span>${l}</span></div>`).join('');
@@ -913,7 +983,8 @@ function renderCases(){
     const st = caseStatus(c);
     const tks = (c.tasks||[]).map(t => `<span class="tag tk ${taskDone(t)?'done':taskBad(t)?'bad':'wait'}" title="${esc(t.kind+'：'+t.state)}">${esc(t.kind)} ${taskDone(t)?'✓':taskBad(t)?'✗':'⏳'}${t.kind==='來回件' ? ((t.tracking||t.retTracking) ? ` 去${esc(t.tracking||'—')}／回${esc(t.retTracking||'—')}${t.retDate?' '+md(t.retDate)+'已回':''}` : '') : (t.tracking?' '+esc(t.tracking):'')}</span>`).join('');
     const rw = c.returnedToWh ? `<span class="tag tk bad">📦${md(c.returnedToWh)}退回倉</span>` : '';
-    const sameCnt = DB.cases.filter(x => x.orderNo===c.orderNo && x.id!==c.id).length;
+    const sameCnt = DB.cases.filter(x => x.orderNo===c.orderNo && x.id!==c.id).length, cs = callStage(c);
+    const ct = (cs ? `<div>📞 ${dueTag(cs.hold, cs.k === 'pickup' ? '自取 ' : undefined)} ${esc(cs.label)}</div>` : '') + ((c.calls||[]).length && (c.tasks||[]).some(t => KINDS[t.kind].out) ? `<div class="mute">重寄運費：${esc(freightOf(c))}</div>` : '');
     h += `<tr class="click ${SEL.has(c.id)?'sel':''}" onclick="openCase('${c.id}')">
       <td onclick="event.stopPropagation()"><input type="checkbox" ${SEL.has(c.id)?'checked':''} onchange="toggleSel('${c.id}',this.checked)"></td>
       <td>${md(c.receivedAt)}</td>${showProj?`<td class="mute">${esc(projName(c.pid))}${isDaily(c.pid)?'<div><span class="tag tk">日常</span></div>':''}</td>`:''}
@@ -923,7 +994,7 @@ function renderCases(){
       <td><span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span>${resTag(c)}${c.typeLabel && c.typeLabel!==c.type?`<div class="mute">${esc(c.typeLabel)}</div>`:''}</td>
       <td><div class="req">${esc((c.request||'').slice(0,90))}${(c.request||'').length>90?'…':''}</div>${c.newAddress?`<div class="mute">➜ ${esc(c.newAddress)}</div>`:''}${c.newPhone?`<div class="mute">☎ ${esc(c.newPhone)}</div>`:''}</td>
       <td><span class="rs rs-${esc(c.resp||'未判定')}">${esc(c.resp||'未判定')}</span></td>
-      <td>${rw}${tks || '<span class="mute">—</span>'}</td>
+      <td>${rw}${tks || (ct ? '' : '<span class="mute">—</span>')}${ct}</td>
       <td><span class="tag st-${st}" title="${esc(st)}">${esc(stLabel(c))}</span></td></tr>`;
   }
   $('caseTbl').innerHTML = h;
@@ -980,7 +1051,7 @@ function renderRespStats(){
 }
 
 /* ================= 案件明細 (抽屜) ================= */
-function openCase(id){ DRAWER_ID = id; renderDrawer(); $('drawer').classList.add('on'); $('mask').classList.add('on'); }
+function openCase(id){ if(DRAWER_ID !== id) CALLUI = {}; DRAWER_ID = id; renderDrawer(); $('drawer').classList.add('on'); $('mask').classList.add('on'); }
 function closeDrawer(){ DRAWER_ID = null; $('drawer').classList.remove('on'); $('mask').classList.remove('on'); renderCases(); renderShip(); }
 function getCase(id){ return DB.cases.find(c => c.id === id); }
 function renderDrawer(){
@@ -1003,6 +1074,7 @@ function renderDrawer(){
   } else {
     h += `<div class="ordbox warnline">⚠ 出貨主檔找不到訂單 ${esc(c.orderNo)}　<button class="b s" onclick="relinkCase('${c.id}')">重新比對</button></div>`;
   }
+  if(c.type === '配送異常' || (c.calls||[]).length) h += callPanel(c);
   if(c.warnings && c.warnings.length) h += `<div class="warnline" style="margin-bottom:8px">${c.warnings.map(esc).join('<br>')}</div>`;
   h += `<div class="grid3">
     <label class="f">類型${sel(TYPES, c.type, `updCase('${c.id}','type',this.value)`)}</label>
@@ -1076,7 +1148,78 @@ function renderDrawer(){
   h += `<div class="mute" style="margin-top:6px">來源：${esc({line:'LINE 貼上',excel:'需求 Excel',station:'站所回報',manual:'手動',ob:'同品項訂單批次整理（自動）'}[c.source]||c.source||'')} ${esc(c.sourceFile||'')}</div>`;
   $('dBody').innerHTML = h;
 }
-const FIELD_NAMES = {resolution:'後續處理',type:'類型',resp:'責任歸屬',receivedAt:'通知日期',typeLabel:'分類標籤',newPhone:'新電話',newAddress:'新地址',request:'客戶需求',notes:'處理備註',returnedToWh:'退回倉日期'};
+/* ----- 抽屜裡的物流來電區塊。CALLUI 記住打到一半的內容，別的分頁更新時重畫也不會洗掉 ----- */
+let CALLUI = {};
+const cuSet = "(CALLUI.f=CALLUI.f||{})[this.dataset.k]=this.value";
+const cuIn = (k, label, type='text', ph='') => `<label class="f">${label}<input type="${type}" data-k="${k}" value="${esc(CALLUI.f[k]||'')}" placeholder="${esc(ph)}" oninput="${cuSet}" onchange="${cuSet}"></label>`;
+function callTracking(c){ const t = (c.tasks||[]).filter(t => KINDS[t.kind].out && t.tracking).pop(); return t ? t.tracking : (caseOrder(c)||{}).tracking || ''; }
+function callPanel(c){
+  const L = lastCall(c), s = callStage(c), id = c.id;
+  if(!CALLUI.mode && !L && c.source === 'manual' && !(c.tasks||[]).length && !c.closed && !c.cancelled) callForm(c, true);
+  let h = `<div class="callbox"><h3>📞 物流來電</h3>`;
+  (c.calls||[]).forEach((q, i) => h += `<div class="callrow">第 ${i+1} 次　${esc(callText(q))}${q.note ? `<div class="mute">說明（內部）：${esc(q.note)}</div>` : ''}</div>`);
+  if(s) h += `<div class="callnow">現在：${esc(s.label)}　${dueTag(s.hold, s.k === 'pickup' ? '自取 ' : undefined)}</div>`;
+  else if(L && !c.closed && !c.cancelled && L.reply && L.reply.k === '再配送' && !(c.returnedToWh >= L.date)) h += `<div class="callnow">已通知物流再配送</div><div class="mute">送達了就按下面的「結案」；物流又來電就再記一次。</div>`;
+  const m = CALLUI.mode;
+  if(m === 'call') h += `<div class="grid3"><label class="f">原因<select data-k="reason" onchange="${cuSet}">${CALL_REASONS.map(r => `<option ${r===CALLUI.f.reason?'selected':''}>${r}</option>`).join('')}</select></label>${cuIn('date','來電日期','date')}${cuIn('hold','保留到哪天','date')}${cuIn('tracking','託運單號')}<div class="full">${cuIn('note','補充說明（只有內部看得到）')}</div></div>
+    <div class="row" style="margin-top:8px"><button class="b p" onclick="callSave('${id}')">儲存來電紀錄</button><button class="b" onclick="CALLUI={mode:'none'};renderDrawer()">取消</button></div>`;
+  else if(m === '再配送') h += `<div class="mute">廠商回覆要再配送。有改的才填，沒改的留空白。</div><div class="grid3">${cuIn('phone','新電話')}${cuIn('when','方便收件時間','text','例：12/24 下午')}<div class="full">${cuIn('address','新地址')}</div></div>
+    <div class="row" style="margin-top:8px"><button class="b p" onclick="callReply('${id}','再配送')">儲存，下一步通知物流</button><button class="b" onclick="CALLUI={};renderDrawer()">取消</button></div>`;
+  else if(m === '客人自取') h += `<div class="grid3">${cuIn('place','哪個站所','text','例：汐止營業所')}${cuIn('when','哪天去領','date')}</div>
+    <div class="row" style="margin-top:8px"><button class="b p" onclick="callReply('${id}','客人自取')">儲存</button><button class="b" onclick="CALLUI={};renderDrawer()">取消</button></div>`;
+  else if(!c.closed && !c.cancelled){
+    const B = (t, js, cls='') => `<button class="b ${cls}" onclick="${js}">${t}</button>`;
+    if(s && s.k !== 'back' && !(L.reply)){
+      h += `<pre class="out" style="max-height:none">${esc(callLine(c))}</pre><div class="row" style="margin-bottom:10px">${B('📋 複製給廠商的 LINE 文字', `callCopy('${id}')`, L.told ? '' : 'p')}${L.told ? `<span class="mute">${md(L.told)} 已複製</span>` : ''}</div>
+        <div class="mute">廠商回覆了嗎？選一個：</div><div class="row">${B('再配送', `callAsk('再配送')`)}${B('客人自取', `callAsk('客人自取')`)}${B('不要了', `callReply('${id}','不要了')`)}${B('已送達', `callReply('${id}','已送達')`)}</div>`;
+    }
+    if(s && s.k === 'notify'){ const t = c.tasks.find(t => t.callId === L.id && t.kind === '通知站所'); h += `<div>要告訴物流：<b>${esc(t.remark || '再配送一次')}</b></div><div class="row" style="margin-top:6px">${B('✔ 已通知物流', `updTask('${id}','${t.id}','state','已完成')`, 'p')}</div>`; }
+    if(s && s.k === 'pickup') h += `<div class="row">${B('✔ 客人已領取，結案', `callDone('${id}','客人已自取')`, 'p')}</div>`;
+    if(s && s.k === 'back') h += `<div class="row">${B('重寄', `callReship('${id}')`)}${B('歸倉', `returnToStock(['${id}'])`)}<span class="mute">等廠商決定後再按，系統不會自動重寄</span></div>`;
+    h += '<div class="row" style="margin-top:10px">' + (s && s.k !== 'back' ? B('📦 包裹退回倉庫了', `callBack('${id}')`, 's') : '') + B(L ? '📞 物流又來電，再記一次' : '📞 記錄物流來電', `callForm(getCase('${id}'))`, 's')
+      + (L && L.reply && s ? B('改選廠商回覆', `callUnreply('${id}')`, 's') : '') + (L && !L.reply ? B('刪除最後一筆來電', `callDel('${id}')`, 's d') : '') + '</div>';
+  }
+  h += `<label class="f" style="margin-top:10px;max-width:260px">重寄運費誰付（內部）<select onchange="updCase('${id}','freight',this.value)"><option value="">自動：${freightAuto(c)}</option>${FREIGHTS.map(x => `<option ${x===c.freight?'selected':''}>${x}</option>`).join('')}</select></label>`;
+  return h + '</div>';
+}
+function callForm(c, quiet){ CALLUI = {mode:'call', f:{reason:CALL_REASONS[0], date:today(), hold:addDays(today(), 2), tracking:callTracking(c), note:''}}; if(!quiet) renderDrawer(); }
+function callAsk(mode){ CALLUI = {mode, f:{}}; renderDrawer(); }
+function callSave(id){
+  const c = getCase(id), f = CALLUI.f; if(!c) return;
+  if(!f.date) return toast('請填來電日期'); if(!f.hold) return toast('請填保留到哪天');
+  if(f.hold < f.date) return toast('「保留到哪天」比來電日期還早，請確認');
+  addCall(c, {...f, note:f.note.trim(), tracking:f.tracking.trim()}); CALLUI = {}; saveMain(); renderDrawer();
+}
+function callCopy(id){
+  const c = getCase(id), txt = callLine(c), ok = () => { const L = lastCall(c); if(!L.told){ L.told = today(); addLog(c, '複製給廠商的通知文字'); saveMain(); } renderDrawer(); toast('已複製，貼到 LINE 傳給廠商'); };
+  navigator.clipboard.writeText(txt).then(ok, () => { if(prompt('複製下列文字', txt) !== null) ok(); });
+}
+function callReply(id, k){
+  const c = getCase(id), L = lastCall(c), f = CALLUI.f || {}, v = x => String(f[x]||'').trim(); if(!L) return;
+  if(k === '已送達' && !confirm('確定包裹已經送達？這筆會直接結案。')) return;
+  if(k === '客人自取' && !v('place')) return toast('請填哪個站所');
+  L.reply = {k, date:today(), place:v('place'), when:k === '客人自取' ? v('when') : ''};
+  addLog(c, `廠商回覆：${k}${k === '客人自取' ? `（${v('place')}${v('when') ? ' ' + md(v('when')) : ''}）` : ''}`);
+  if(k === '再配送'){
+    const ph = v('phone') && normPhone(v('phone')), ad = v('address');
+    for(const [key, val] of [['newPhone', ph], ['newAddress', ad]]) if(val && c[key] !== val){ addLog(c, `${FIELD_NAMES[key]}：${c[key]||''} → ${val}`); c[key] = val; }
+    const t = newTask(c, '通知站所'); t.callId = L.id; t.remark = ['再配送一次', ph && `電話改 ${ph}`, ad && `地址改 ${ad}`, v('when') && `收件時間 ${v('when')}`].filter(Boolean).join('，');
+    (c.tasks = c.tasks || []).push(t);
+  }
+  if(k === '已送達'){ c.resolution = '已送達免處理'; c.closed = true; addLog(c, '結案'); }
+  CALLUI = {}; saveMain(); renderDrawer();
+}
+function callUnreply(id){
+  const c = getCase(id), L = lastCall(c); if(!L || !L.reply) return;
+  c.tasks = (c.tasks||[]).filter(t => !(t.callId === L.id && !taskDone(t)));
+  addLog(c, `改選廠商回覆（原本：${L.reply.k}）`); delete L.reply; CALLUI = {}; saveMain(); renderDrawer();
+}
+function callDel(id){ const c = getCase(id), L = lastCall(c); if(!L || !confirm(`刪除這筆來電紀錄？\n${callText(L)}`)) return; c.calls.pop(); addLog(c, `刪除來電紀錄：${callText(L)}`); CALLUI = {mode:'none'}; saveMain(); renderDrawer(); }
+/** 只記退回日期，不自動重寄：重寄或歸倉等廠商決定 */
+function callBack(id){ const c = getCase(id); if(!confirm('包裹已經退回倉庫了？會記錄今天的日期（下面可以改）。')) return; c.returnedToWh = today(); addLog(c, '包裹退回倉庫'); saveMain(); renderDrawer(); }
+function callReship(id){ const c = getCase(id); if(!confirm(`廠商確定要重寄？\n重寄運費：${freightOf(c)}\n\n會新增一個「寄出」任務，出現在「待出貨」。`)) return; (c.tasks = c.tasks || []).push(newTask(c, '寄出')); addLog(c, `廠商決定重寄，新增「寄出」任務（重寄運費：${freightOf(c)}）`); saveMain(); renderDrawer(); }
+function callDone(id, why){ const c = getCase(id); c.closed = true; addLog(c, `${why} → 結案`); saveMain(); renderDrawer(); }
+const FIELD_NAMES = {freight:'重寄運費',resolution:'後續處理',type:'類型',resp:'責任歸屬',receivedAt:'通知日期',typeLabel:'分類標籤',newPhone:'新電話',newAddress:'新地址',request:'客戶需求',notes:'處理備註',returnedToWh:'退回倉日期'};
 function updCase(id, f, v){
   const c = getCase(id); if(!c) return;
   const old = c[f];
@@ -1094,7 +1237,7 @@ function updCase(id, f, v){
   else if(f === 'cancelled') addLog(c, v ? '取消案件' : '恢復案件');
   else addLog(c, `${FIELD_NAMES[f]||f}：${String(old??'').slice(0,40)} → ${String(v).slice(0,40)}`);
   if((f === 'newAddress' || f === 'newPhone') && v) ensureReship(c, !!c.returnedToWh || packageInWarehouse(c.orderNo, c.id), `包裹已退回倉，收到新${f==='newAddress'?'地址':'電話'}`);
-  if(f === 'returnedToWh' && v && (c.newAddress || c.newPhone)) ensureReship(c, true, '已有新地址/電話，包裹退回倉');
+  if(f === 'returnedToWh' && v && !(c.calls||[]).length && (c.newAddress || c.newPhone)) ensureReship(c, true, '已有新地址/電話，包裹退回倉');
   saveMain(); renderDrawer();
 }
 /** 廠商通知取消客人訂單 → 包裹歸倉：取消未寄出的任務、建立「歸倉」任務（帶原訂單商品供 SG 入庫）、結案 */
@@ -2221,14 +2364,14 @@ function exportClientReport(useFilter){
 function exportCaseReport(useFilter){
   const list = useFilter ? (selectedCases().length ? selectedCases() : filteredCases()) : scopeCases().slice().sort((a,b)=>(a.receivedAt||'').localeCompare(b.receivedAt||''));
   if(!list.length) return toast('沒有案件');
-  const aoa = [['廠商','專案','客戶通知日','單序','訂單編號','收件人','電話','原託運單號','類型','後續處理','原分類','客戶需求','新地址','新電話','責任歸屬','狀態','處理進度','新寄出單號','回收單號','處理備註','最後更新']];
+  const aoa = [['廠商','專案','客戶通知日','單序','訂單編號','收件人','電話','原託運單號','類型','後續處理','原分類','客戶需求','新地址','新電話','責任歸屬','狀態','處理進度','新寄出單號','回收單號','處理備註','最後更新','物流保留到','重寄運費']];
   for(const c of list){
     const o = caseOrder(c) || {};
     const outT = (c.tasks||[]).filter(t=>KINDS[t.kind].out && t.tracking).map(t=>t.tracking).join('\n');
     const retT = (c.tasks||[]).flatMap(t => t.kind==='收回' && t.tracking ? [t.tracking] : t.kind==='來回件' && t.retTracking ? [t.retTracking] : []).join('\n');
-    aoa.push([clientOf(c.pid), projName(c.pid), c.receivedAt, o.seq||'', c.orderNo, o.name||c.reqName||'', o.phone||c.reqPhone||'', o.tracking||'', c.type, caseResolution(c).v, c.typeLabel||'', c.request||'', c.newAddress||'', c.newPhone||'', c.resp||'未判定', caseStatus(c), caseProgress(c).join('\n'), outT, retT, c.notes||'', c.updatedAt||'']);
+    aoa.push([clientOf(c.pid), projName(c.pid), c.receivedAt, o.seq||'', c.orderNo, o.name||c.reqName||'', o.phone||c.reqPhone||'', o.tracking||'', c.type, caseResolution(c).v, c.typeLabel||'', c.request||'', c.newAddress||'', c.newPhone||'', c.resp||'未判定', caseStatus(c), caseProgress(c).join('\n'), outT, retT, c.notes||'', c.updatedAt||'', (lastCall(c)||{}).hold||'', (c.calls||[]).length ? freightOf(c) : '']);
   }
-  writeXlsx(aoa, `換補貨案件明細_${curFile()}${stamp()}.xlsx`, '案件明細', [10,14,11,7,19,10,12,12,9,14,9,40,30,12,12,8,30,12,12,24,16]);
+  writeXlsx(aoa, `換補貨案件明細_${curFile()}${stamp()}.xlsx`, '案件明細', [10,14,11,7,19,10,12,12,9,14,9,40,30,12,12,8,30,12,12,24,16,11,11]);
 }
 function exportOrigFormat(onlyIssue){
   const pids = DB.projects.filter(p => inScope(p.id)).map(p=>p.id);
@@ -2261,10 +2404,11 @@ function exportOrigFormat(onlyIssue){
 
 /* ================= 給客戶看的狀態（v2026-12-17） ================= */
 // 資料不齊案件在畫面上也用給客戶的說法（待客戶回覆／補寄出貨中／已補寄），跟匯出的處理進度表一致
-const stLabel = c => c.type === '資料不齊' ? clientStatus(c) : caseStatus(c);
+const stLabel = c => c.type === '資料不齊' && !callStage(c) ? clientStatus(c) : caseStatus(c);
 function clientStatus(c){
   const ts = c.tasks || [];
   if(ts.some(t => t.kind === '歸倉')) return '客戶取消・已歸倉';
+  const cs = callStage(c); if(cs) return cs.client;
   const st = caseStatus(c);
   const out = ts.filter(t => KINDS[t.kind].out);
   if(c.type === '資料不齊'){
@@ -2297,7 +2441,19 @@ function obEnsureOrder(p, it){
 }
 /* 案件代號：自動建的用 sourceKey，人工建的資料不齊案件用 id:… */
 const obCase = k => DB.cases.find(x => x.sourceKey === k) || (String(k).startsWith('id:') ? DB.cases.find(x => 'id:' + x.id === k) : null);
+/* 物流來電（order-batcher 查訂單按的）：同一張單有還沒結案的配送異常就加在那一筆，沒有才開新案件 */
+function obCall(it){
+  const q = it.call || {}; if(!q.id || !it.orderNo) return 'miss';
+  if(DB.cases.some(c => (c.calls||[]).some(x => x.id === q.id))) return 'same';
+  let pid = '';
+  if(it.tracking) for(const p in ORDERS){ const o = ORDERS[p][it.orderNo]; if(o && o.tracking === it.tracking){ pid = p; break; } }   // 主檔匯入在別的專案名下
+  if(!pid){ const p = obProject(it); pid = p.id; const o = obEnsureOrder(p, it); if(it.tracking && !o.tracking) o.tracking = it.tracking; }
+  let c = DB.cases.filter(c => c.orderNo === it.orderNo && c.pid === pid && c.type === '配送異常' && !c.closed && !c.cancelled).pop(), isNew = !c;
+  if(isNew){ c = makeCase({pid, orderNo:it.orderNo, type:'配送異常', typeLabel:'配送異常', receivedAt:q.date || today(), reqName:it.name||'', reqPhone:it.phone||'', source:'ob', obSeq:it.seq, tasks:[]}); DB.cases.push(c); }
+  addCall(c, {...q, tracking:it.tracking || ''}); return isNew ? 'new' : 'upd';
+}
 function obApply(it){
+  if(it.kind === 'call') return obCall(it);
   if(it.kind === 'problem'){
     const ex = obCase(it.key);
     if(ex){ if(it.out) ex.ob = {...(ex.ob||{}), out:true}; if(it.reason && ex.typeLabel !== it.reason){ addLog(ex, `問題更新：${it.reason}`); ex.typeLabel = it.reason; ex.request = `${it.carrier||''}｜${it.reason}`; } return 'same'; }
@@ -2344,7 +2500,7 @@ async function pullOnce(){
       mergeMain(got.get('main'));
       for(const pid in ORDERS) if(!DB.projects.some(p => p.id === pid)){ delete ORDERS[pid]; delete BASE.orders[pid]; }
       DB.projects.forEach(p => mergeOrders(p.id, got.get('orders:' + p.id)));
-      const keys = [...got.keys()].filter(k => typeof k === 'string' && k.startsWith('inbox:')).sort(), n = {new:0, upd:0, miss:0};
+      const keys = [...got.keys()].filter(k => typeof k === 'string' && /^(inbox|call):/.test(k)).sort((a, b) => a.replace(/^\w+:/, '').localeCompare(b.replace(/^\w+:/, ''))), n = {new:0, upd:0, miss:0};
       if(!keys.length) return {n, keys, snap:got.get('main') ? {cases:snapBy(got.get('main').cases || [], 'id'), projects:snapBy(got.get('main').projects || [], 'id'), settings:JSON.stringify(got.get('main').settings)} : null,
         os:Object.fromEntries(DB.projects.map(p => [p.id, snapBy(Object.values(got.get('orders:' + p.id) || {}), 'orderNo')]))};
       keys.forEach(k => { const it = got.get(k), x = it && obApply(it); if(n[x] != null) n[x]++; });
@@ -2358,7 +2514,11 @@ async function pullOnce(){
       toast(`已從「同品項訂單批次整理」收到：新案件 ${n.new} 筆、更新 ${n.upd} 筆${n.miss ? `、${n.miss} 筆找不到原案件` : ''}`, 5000); }
   }catch(e){ console.error(e); }
 }
-document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') pullInbox(); });
+let _day = today();
+document.addEventListener('visibilitychange', () => { if(document.visibilityState !== 'visible') return; pullInbox(); if(_day !== today()){ _day = today(); softRender(); } });   // 隔天切回來：到期顏色要跟著變
+/* order-batcher 的「打開這筆案件」：#call=來電代號（只有亂數代號，沒有個資） */
+function openByHash(){ const m = location.hash.match(/^#call=([\w-]+)$/); if(!m) return; const c = DB.cases.find(c => (c.calls||[]).some(x => x.id === m[1])); history.replaceState(null, '', location.pathname + location.search); if(c){ gotoTab('cases'); openCase(c.id); } }
+window.addEventListener('hashchange', () => pullInbox().then(openByHash));
 if(AS_BC) AS_BC.onmessage = () => pullInbox();
 
 /* ================= 搬家提示：舊的本機檔（file://）（v2026-12-17） ================= */
@@ -2370,7 +2530,7 @@ if(location.protocol === 'file:'){
   document.body.prepend(b);
 }
 
-init().then(pullInbox);
+init().then(pullInbox).then(openByHash);
 </script>
 </body>
 </html>
