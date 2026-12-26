@@ -363,7 +363,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-24-001';
+const VERSION = 'v2026-12-26-001';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -2619,7 +2619,19 @@ function obPickup(it){
   if(it.ret && it.ret !== t.tracking){ t.tracking = it.ret; addLog(c, `收回單號 ${it.ret}`); }
   return isNew ? 'new' : 'upd';
 }
+/* 出貨中客人改單（order-batcher「客人要改單」，包裹已交物流）：換貨 → 來回件；改收件資料、取消 → 通知站所。cid 相同只收一次 */
+function obChange(it){
+  if(!it.cid || !it.orderNo) return 'miss'; const key = 'chg|' + it.cid; if(DB.cases.some(c => c.sourceKey === key)) return 'same';
+  let pid = ''; if(it.tracking) for(const p in ORDERS){ const o = ORDERS[p][it.orderNo]; if(o && o.tracking === it.tracking){ pid = p; break; } }
+  if(!pid){ const p = obProject(it); pid = p.id; const o = obEnsureOrder(p, it); if(it.tracking && !o.tracking) o.tracking = it.tracking; }
+  const swap = it.type === '換貨', stop = it.type === '取消', c = makeCase({pid, orderNo:it.orderNo, type:swap ? '換貨' : stop ? '其他' : it.type === '改電話' ? '改電話' : '改地址', typeLabel:stop ? '取消（攔件退回）' : it.type, resp:'消費者', receivedAt:(it.at || today()).slice(0, 10),
+    request:[it.request, it.pay ? `運費：${it.pay}` : ''].filter(Boolean).join('｜'), reqName:it.name || '', reqPhone:it.phone || '', newName:it.newName || '', newPhone:it.newPhone ? normPhone(it.newPhone) : '', newAddress:it.newAddress || '', source:'ob', sourceKey:key, obSeq:it.seq, tasks:[]});
+  const t = newTask(c, swap ? '來回件' : '通知站所');
+  Object.assign(t, {name:it.newName || it.name || t.name, phone:normPhone(it.newPhone || it.phone || t.phone), address:it.newAddress || it.address || it.store || t.address}); if(swap){ t.contents = it.out || ''; t.retContents = it.back || ''; } else t.remark = it.request || '';
+  c.tasks.push(t); DB.cases.push(c); return 'new';
+}
 function obApply(it){
+  if(it.kind === 'change') return obChange(it);
   if(it.kind === 'call') return obCall(it);
   if(it.kind === 'pickup') return obPickup(it);
   if(it.kind === 'problem'){
@@ -2668,7 +2680,7 @@ async function pullOnce(){
       mergeMain(got.get('main'));
       for(const pid in ORDERS) if(!DB.projects.some(p => p.id === pid)){ delete ORDERS[pid]; delete BASE.orders[pid]; }
       DB.projects.forEach(p => mergeOrders(p.id, got.get('orders:' + p.id)));
-      const keys = [...got.keys()].filter(k => typeof k === 'string' && /^(inbox|call|pick):/.test(k)).sort((a, b) => a.replace(/^\w+:/, '').localeCompare(b.replace(/^\w+:/, ''))), n = {new:0, upd:0, miss:0};
+      const keys = [...got.keys()].filter(k => typeof k === 'string' && /^(inbox|call|pick|chg):/.test(k)).sort((a, b) => a.replace(/^\w+:/, '').localeCompare(b.replace(/^\w+:/, ''))), n = {new:0, upd:0, miss:0};
       if(!keys.length) return {n, keys, snap:got.get('main') ? {cases:snapBy(got.get('main').cases || [], 'id'), projects:snapBy(got.get('main').projects || [], 'id'), settings:JSON.stringify(got.get('main').settings)} : null,
         os:Object.fromEntries(DB.projects.map(p => [p.id, snapBy(Object.values(got.get('orders:' + p.id) || {}), 'orderNo')]))};
       keys.forEach(k => { const it = got.get(k), x = it && obApply(it); if(n[x] != null) n[x]++; });
