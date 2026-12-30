@@ -128,6 +128,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 <nav id="tabs">
   <button data-t="cases" class="on">📋 案件總覽</button>
   <button data-t="add">➕ 新增案件</button>
+  <button data-t="ret">📥 退回登記<span id="retBadge"></span></button>
   <button data-t="ship">🚚 待出貨 / 輸出</button>
   <button data-t="sg">📦 SG 庫存</button>
   <button data-t="lookup">🔍 訂單查詢</button>
@@ -214,6 +215,39 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
       </div>
       <div class="mute" style="margin-top:4px">上方訂單編號在主檔找得到就直接帶出；找不到時用這裡的資料建立（訂單編號空白會自動編 D日期-序號）。</div>
     </details>
+  </div>
+</section>
+
+<!-- ============ 退回登記 ============ -->
+<section id="s-ret">
+  <div class="card">
+    <h3>刷退回包裹的條碼</h3>
+    <div class="hint">一件一件連續刷，全部刷完再按「建立」。寄不到退回的會登記<b>「包裹已退回倉庫」</b>；來回件的回程、收回件會登記<b>「已收回」</b>。<br>
+      單號有橫線、空白都可以。找不到的會留在下面的「待查」，不影響其他件，關掉網頁也還在。</div>
+    <div class="row">
+      <input id="rsIn" placeholder="在這裡刷條碼，或輸入單號後按 Enter" autocomplete="off" style="flex:1;min-width:240px;font-size:18px;padding:10px 12px">
+      <label class="mute">退回日 <input type="date" id="rsDate"></label>
+    </div>
+    <div id="rsMsgBar" style="min-height:26px;margin-top:8px;font-size:15px;font-weight:700"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:8px"><h3 id="rsOkTitle" style="margin:0">可以建立</h3><span class="sp" style="flex:1"></span><button class="b p" id="rsGo" onclick="rsCommit()">建立</button></div>
+    <div class="tw"><table class="t" id="rsOk"></table></div>
+  </div>
+  <div class="card">
+    <h3 id="rsWaitTitle">待查</h3>
+    <div class="hint">單號找不到時：① 看標籤上的<b>寄件電話</b>和<b>收件人</b>，填進去按「找」（新竹標籤的寄件電話＝訂單編號裡的數字）。② 或在下面選廠商資料夾，自動翻裡面的物流檔。之後匯入出貨檔，也會自動再比對一次。</div>
+    <div class="tw"><table class="t" id="rsWait"></table></div>
+    <div class="row" style="margin-top:10px">
+      <b style="font-size:13px">📁 從廠商資料夾找</b>
+      <input id="rfClient" list="rfClients" placeholder="選廠商或輸入名稱" style="width:180px" onchange="renderDir()"><datalist id="rfClients"></datalist>
+      <span id="rfDir" class="mute"></span>
+      <button class="b s" onclick="rfPick()">選資料夾</button>
+      <label class="mute">找最近 <input type="number" id="rfDays" value="90" min="1" style="width:64px"> 天</label>
+      <button class="b" id="rfGo" onclick="rfSearch()">🔍 開始找</button>
+    </div>
+    <div class="mute" style="margin-top:4px">只讀檔名像物流單號的 Excel／CSV，不會改動資料夾裡的檔案；只帶入找到的那幾張訂單。</div>
+    <pre class="out" id="rfOut" style="display:none"></pre>
   </div>
 </section>
 
@@ -330,7 +364,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
   </div>
   <div class="card">
     <h3>匯入出貨主檔</h3>
-    <div class="hint">可多選：你整理過的出貨檔 xlsx（建單時間／發送人名稱／訂單號碼／欄1／收貨人…）或新竹原始 Summary CSV（Big5 自動判斷）。同訂單編號重複匯入會更新資料，不會影響已建立的案件。</div>
+    <div class="hint">可多選：你整理過的出貨檔 xlsx（建單時間／發送人名稱／訂單號碼／欄1／收貨人…）、新竹原始 Summary CSV（Big5 自動判斷）、「新竹物流查詢單號」（訂單編號那欄沒標題也可以）、7-11「店到店」分頁（要有訂單編號、查詢單號）、全家官網「店到店成功訂單報表」。同訂單編號重複匯入會更新資料，不會影響已建立的案件。</div>
     <div class="row">
       <select id="impProj"></select>
       <label class="mute"><input type="checkbox" id="impStation" checked> 「站所回報／欄2」有內容的訂單自動建立「配送異常」案件</label>
@@ -370,7 +404,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-30-001';
+const VERSION = 'v2026-12-30-002';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -667,12 +701,13 @@ function softRender(){
 document.addEventListener('focusout', () => setTimeout(() => { if(_needRender) softRender(); }, 0));
 
 function rebuildIndex(){
-  IDX = {order:{}, track:{}};
+  IDX = {order:{}, track:{}, fam:{}};   // fam：全家寄取貨單條碼＝單號後 8 碼＋3000＋4 碼
   for(const pid in ORDERS){
     for(const no in ORDERS[pid]){
       const o = ORDERS[pid][no];
       (IDX.order[no] = IDX.order[no] || []).push(pid);
       if(o.tracking) IDX.track[cleanNo(o.tracking)] = {pid, orderNo:no, leg:'orig'};
+      if(/^\d{11}$/.test(o.tracking||'')) IDX.fam[o.tracking.slice(-8)] = cleanNo(o.tracking);
     }
   }
   // 同訂單的另一筆託運單（補寄／重寄）也要查得回來；跟別張單的原託運單號相同時，以原託運單號為準
@@ -680,10 +715,12 @@ function rebuildIndex(){
 }
 /* 單號：去掉橫線和空白（388-744-1935 → 3887441935） */
 function cleanNo(v){ return String(v ?? '').replace(/[\s\-－–—]/g, '').toUpperCase(); }
-const LEG_NAME = {orig:'原託運單號', other:'同訂單的另一筆託運單（補寄／重寄）', out:'補寄／重寄單號', go:'來回件去程單號', ret:'來回件回程單號', back:'收回單號'};
+const LEG_NAME = {orig:'原託運單號', other:'同訂單的另一筆託運單（補寄／重寄）', out:'補寄／重寄單號', go:'來回件去程單號', ret:'來回件回程單號', back:'收回單號', parcel:'退回包裹單號'};
 /** 用任何一種單號找訂單：原託運單、補寄／重寄、來回件去程與回程、收回。回傳 {pid, orderNo, leg, c, t} */
 function findTrack(v){
-  const k = cleanNo(v); if(!k) return null;
+  let k = cleanNo(v); if(!k) return null;
+  if(!IDX.track[k] && /^[A-Z]\d{11}$/.test(k) && IDX.track[k.slice(0,8)]) k = k.slice(0,8);   // 7-11：檔案只有前 8 碼，刷出來是 12 碼
+  const fm = !IDX.track[k] && k.match(/^(\d{8})3000\d{4}$/); if(fm && IDX.fam && IDX.fam[fm[1]]) k = IDX.fam[fm[1]];
   const x = IDX.track[k]; let hit = null;
   for(const c of DB.cases){ if(!c.orderNo) continue;
     for(const t of (c.tasks||[])){
@@ -691,6 +728,7 @@ function findTrack(v){
       if(leg && (!hit || !c.cancelled)) hit = {pid:c.pid, orderNo:c.orderNo, leg, c, t};
     }
   }
+  if(!hit && !x){ const c = DB.cases.find(c => (c.retParcels||[]).some(n => cleanNo(n) === k)); return c ? {pid:c.pid, orderNo:c.orderNo, leg:'parcel', c} : null; }   // 退回標籤上的單號（人工確認過的）
   if(!hit) return x || null;
   return x && x.orderNo !== hit.orderNo ? x : x && x.leg === 'orig' ? Object.assign({}, hit, x) : hit;
 }
@@ -980,7 +1018,7 @@ async function init(){
   rebuildIndex();
   try{ CUR = localStorage.getItem('as_cur') || ''; }catch(e){}
   if(CUR && !isSpecialScope() && !DB.projects.find(p=>p.id===CUR)) CUR = '';
-  $('pasteDate').value = today();
+  $('pasteDate').value = today(); $('rsDate').value = today(); RS = (await kvGet('retscan').catch(() => null)) || {rows:[]};
   fillSelects();
   renderAll();
 }
@@ -1003,7 +1041,7 @@ function renderProjSel(){
   if($('manPid') && defaultDailyPid()) $('manPid').value = defaultDailyPid();
 }
 function setProject(pid){ CUR = pid; try{ localStorage.setItem('as_cur', pid); }catch(e){} SEL.clear(); SHIPSEL.clear(); renderAll(); }
-function renderAll(){ renderProjSel(); renderCases(); renderShip(); renderSG(); renderProjects(); renderSettings(); renderBackupInfo(); }
+function renderAll(){ renderProjSel(); renderCases(); renderShip(); renderSG(); renderProjects(); renderSettings(); renderBackupInfo(); renderRet(); }
 function renderBackupInfo(){
   const el = $('backupInfo');
   const lb = DB.meta.lastBackupAt;
@@ -1750,7 +1788,7 @@ function retToPreview(x, date){
   // 重寄過的包裹再被退回：條碼是案件裡「寄出」的單號
   const tc = x.tracking && DB.cases.find(c => !c.cancelled && (c.tasks||[]).some(t => KINDS[t.kind].out && t.tracking === x.tracking));
   const tk = x.tracking && findTrack(x.tracking);
-  let f = x.orderNo ? findOrder(x.orderNo, CUR, orderWho(null, x)) : null;
+  let f = x.orderNo ? findOrder(x.orderNo, x.pid || CUR, orderWho(null, x)) : null;
   if(!f && !x.orderNo && tk) f = findOrder(tk.orderNo, tk.pid);
   if(tk && ['ret','back'].includes(tk.leg)) warns.push(`${x.tracking} 是${LEG_NAME[tk.leg]}，不是寄不到退回的包裹：請到「待出貨 → 收回追蹤」按「今天已回」，這裡建議略過`);
   if(!f && !x.orderNo && tc) f = findOrder(tc.orderNo, tc.pid);
@@ -1914,6 +1952,14 @@ function commitPreview(){
   const noPid = list.filter(p => p.ret && !p.order && p.action === 'new' && !p.createPid);
   if(noPid.length) return alert(`${noPid.length} 筆在主檔找不到，請先在表格上方選「要放到哪個專案」：\n` + noPid.map(p => `${p.orderNo||'（無單號）'} ${p.reqName}`).join('\n'));
   if(list.some(p => p.ret && !p.receivedAt)) return alert('有包裹沒填退回日，請先填好。');
+  const {nNew, nMerge, notAdded} = commitList(list);
+  saveMain(); clearPreview(); $('pasteTxt').value = '';
+  if(notAdded.length) alert(`有 ${notAdded.length} 筆已經補寄過，沒有再加寄出任務：\n\n${notAdded.slice(0,15).join('\n')}`);
+  toast(`已建立 ${nNew} 筆${nMerge?`、併入 ${nMerge} 筆`:''}`);
+  F.kpi = 'all'; gotoTab('cases');
+}
+/** 建立／併入案件（貼上預覽、退回登記共用） */
+function commitList(list){
   let nNew = 0, nMerge = 0; const notAdded = [];
   list.sort((a, b) => !!a.batchOf - !!b.batchOf);
   for(const p of list){
@@ -1949,10 +1995,7 @@ function commitPreview(){
       DB.cases.push(c); p.caseId = c.id; if(p.batchOf && !p.batchOf.caseId) p.batchOf.caseId = c.id; nNew++;
     }
   }
-  saveMain(); clearPreview(); $('pasteTxt').value = '';
-  if(notAdded.length) alert(`有 ${notAdded.length} 筆已經補寄過，沒有再加寄出任務：\n\n${notAdded.slice(0,15).join('\n')}`);
-  toast(`已建立 ${nNew} 筆${nMerge?`、併入 ${nMerge} 筆`:''}`);
-  F.kpi = 'all'; gotoTab('cases');
+  return {nNew, nMerge, notAdded};
 }
 function updCaseSilent(c, f, v){
   const before = effRecipient(c); c[f] = v; const after = effRecipient(c);
@@ -1973,32 +2016,66 @@ async function readTable(file){
   const wb = XLSX.read(new Uint8Array(buf), {type:'array', cellDates:true});
   return wb.SheetNames.map(sn => ({name:`${file.name}[${sn}]`, aoa: XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, raw:true, defval:''})}));
 }
-/** 把出貨表(你整理過的 xlsx 或新竹 Summary CSV)轉成標準 order 物件 */
-function parseShipmentAoa(aoa){
-  let hi = -1;
-  for(let i=0; i<Math.min(6, aoa.length); i++){ const r = (aoa[i]||[]).map(cellStr); if(r.includes('十碼貨號') || (r.includes('收貨人') && r.includes('收貨地址'))){ hi = i; break; } }
+/* 訂單編號不能用的原因：序號、後幾碼被 Excel 弄丟 */
+function badOrderNo(raw, no){
+  if((typeof raw === 'number' && Math.abs(raw) > Number.MAX_SAFE_INTEGER) || /^\d(\.\d+)?E\+\d+$/i.test(no)) return '編號被 Excel 存成數字，後幾碼已經遺失';
+  if(/^\d{1,4}$/.test(no)) return '看起來是序號，不是訂單編號';
+  if(/^[A-Za-z]$/.test(no)) return '只有一個字母，不是訂單編號';
+  return '';
+}
+/** 把各種出貨／物流檔轉成標準 order 物件。看不懂回傳 null；{err} ＝看得懂但不能用；{rows, noNo} noNo＝沒有訂單編號而略過的筆數
+    r.badNo 有值＝這筆的訂單編號不能用 */
+function parseShipment(aoa){
+  const head = (aoa||[]).slice(0, 6).map(r => (r||[]).map(v => cellStr(v).replace(/\s+/g,'')));
+  // 全家官網「店到店成功訂單報表」：「訂單編號」是全家的單號，真正的訂單編號在備註（單序_訂單編號）
+  let hi = head.findIndex(r => r.includes('寄件類型') && r.includes('取件店號') && r.includes('備註') && r.includes('訂單編號'));
+  if(hi >= 0){
+    const at = n => head[hi].indexOf(n), rows = []; let noNo = 0;
+    for(const r of aoa.slice(hi+1)){
+      const g = n => at(n) >= 0 ? cellStr(r[at(n)]) : '', tracking = cleanNo(g('訂單編號')); if(!tracking) continue;
+      const m = g('備註').match(/^(\d+)_(.+)$/), orderNo = (m ? m[2] : g('備註')).trim(); if(!orderNo){ noNo++; continue; }
+      rows.push({orderNo, seq:m ? m[1] : '', name:g('收件人姓名'), phone:normPhone(g('收件人手機').replace(/^\+?886/, '')), phone2:'', address:`全家 ${g('取件店舖')} / ${g('取件店號')}`, tracking, contents:'', createdAt:'', sender:g('寄件人姓名'), pieces:'1', cod:g('包裹代收金額'), carrier:'全家', station:{}, badNo:badOrderNo('', orderNo)});
+    }
+    return {rows, noNo};
+  }
+  if(head.some(r => r.includes('交貨便代碼') && r.includes('收件門市') && !r.includes('訂單編號'))) return {err:'這是 7-11「會員交貨便-列印資訊」，裡面沒有訂單編號，姓名和電話也被遮住，對不回訂單。請改用整理過、有「訂單編號」和「查詢單號」的店到店檔案'};
+  hi = head.findIndex(r => r.includes('十碼貨號') || (r.includes('收貨人') && r.includes('收貨地址')) || (r.includes('訂單編號') && r.some(h => /^(查詢單號|託運單號|交貨便代碼|出貨單編號|完整交貨便服務代碼.*)$/.test(h))));
   if(hi < 0) return null;
-  const H = (aoa[hi]||[]).map(cellStr);
-  const col = name => H.indexOf(name);
+  const H = head[hi], col = name => H.indexOf(name);
   const pick = (...names) => { for(const n of names){ const i = col(n); if(i >= 0) return i; } return -1; };
   let cOrder = pick('訂單編號','商城訂單編號','欄1');
   if(cOrder < 0 && col('發送人電話') >= 0) cOrder = col('發送人電話'); // 新竹 Summary：訂單編號放在發送人電話
-  const C = {seq:pick('訂單號碼','單序','單號'), order:cOrder, name:pick('收貨人','收件人'), phone:pick('收貨人電話','收件人電話'), phone2:pick('電話二'), address:pick('收貨地址','收件人地址'), tracking:pick('十碼貨號','託運單號'),
+  if(cOrder < 0){ // 「新竹物流查詢單號」：訂單號碼和收貨人中間那欄（D 欄）沒有標題，就是訂單編號
+    const a = col('訂單號碼'), b = pick('收貨人','收件人'); for(let i = a + 1; a >= 0 && i < b; i++) if(!H[i]){ cOrder = i; break; }
+  }
+  if(cOrder < 0) return null;
+  const C = {seq:pick('訂單號碼','單序','單號'), order:cOrder, name:pick('收貨人','收件人','收件人姓名','顧客','取貨人'), phone:pick('收貨人電話','收件人電話','顧客電話'), phone2:pick('電話二'), address:pick('收貨地址','收件人地址','收件人店名/店號','取件門市'), tracking:pick('十碼貨號','託運單號','查詢單號','完整交貨便服務代碼(12碼)','交貨便代碼','出貨單編號'),
     contents:pick('備註'), created:pick('建單時間'), sender:pick('發送人名稱','寄件人'), pieces:pick('件數'), cod:pick('代收貨款'), assign:pick('指配日期'),
     stReport:pick('站所回報'), stDate:pick('站所回報日期'), stResult:pick('欄2'), type:pick('託運類別')};
-  if(C.order < 0) return null;
-  const rows = [];
+  const rows = []; let noNo = 0;
   for(let i=hi+1; i<aoa.length; i++){
     const r = aoa[i] || [];
     const g = k => C[k] >= 0 ? r[C[k]] : '';
     const orderNo = cellStr(g('order'));
-    if(!orderNo) continue;
-    const stDateRaw = g('stDate');
-    rows.push({orderNo, seq:cellStr(g('seq')), name:cellStr(g('name')), phone:normPhone(g('phone')), phone2:normPhone(g('phone2')), address:cellStr(g('address')), tracking:cleanNo(cellStr(g('tracking'))),
+    if(!orderNo){ if(cellStr(g('tracking'))) noNo++; continue; }
+    const stDateRaw = g('stDate'), address = cellStr(g('address'));
+    const o = {orderNo, seq:cellStr(g('seq')), name:cellStr(g('name')), phone:normPhone(g('phone')), phone2:normPhone(g('phone2')), address, tracking:cleanNo(cellStr(g('tracking'))),
       contents:cellStr(g('contents')), createdAt:normDT(g('created')), sender:cellStr(g('sender')), pieces:cellStr(g('pieces')), cod:cellStr(g('cod')), assignDate:cellStr(g('assign')), shipType:cellStr(g('type')),
-      station:{report:cellStr(g('stReport')), date: stDateRaw instanceof Date ? `${stDateRaw.getMonth()+1}/${stDateRaw.getDate()}` : cellStr(stDateRaw), dateIso: stDateRaw instanceof Date ? fmtDT(stDateRaw).slice(0,10) : '', result:cellStr(g('stResult'))}});
+      station:{report:cellStr(g('stReport')), date: stDateRaw instanceof Date ? `${stDateRaw.getMonth()+1}/${stDateRaw.getDate()}` : cellStr(stDateRaw), dateIso: stDateRaw instanceof Date ? fmtDT(stDateRaw).slice(0,10) : '', result:cellStr(g('stResult'))}, badNo:badOrderNo(g('order'), orderNo)};
+    const cv = address.match(/^(7-11|全家|萊爾富|OK)/); if(cv) o.carrier = cv[1];
+    rows.push(o);
   }
-  return rows;
+  return {rows, noNo};
+}
+/** 訂單編號不能用的列：主檔已有同一個託運單號就用那張的編號；其他改用託運單號當編號 */
+function fixBadNo(r){ const x = r.tracking && IDX.track[r.tracking]; r.origNo = r.orderNo; r.orderNo = x ? x.orderNo : r.tracking; }
+/** 整檔先停，讓人選。回傳 true＝那幾筆改用託運單號當編號，繼續匯入 */
+async function askBadNo(name, rows, bad){
+  const noTrk = bad.filter(r => !r.tracking).length;
+  return 'alt' === await askDialog(`<h3 style="color:var(--bad)">⛔ 這個檔案先停下來，還沒匯入</h3><div><b>${esc(name)}</b>：${rows.length} 筆裡有 ${bad.length} 筆的訂單編號不能用</div>
+    <table class="t" style="margin:8px 0"><tr><th>單序</th><th>收件人</th><th>檔案裡的訂單編號</th><th>原因</th></tr>${bad.slice(0,8).map(r => `<tr><td>${esc(r.seq)}</td><td>${esc(r.name)}</td><td>${esc(r.orderNo)}</td><td class="warnline">${esc(r.badNo)}</td></tr>`).join('')}</table>${bad.length > 8 ? `<div class="mute">…還有 ${bad.length-8} 筆</div>` : ''}
+    <div class="mute">最好回去修檔案：把正確的訂單編號貼進去，欄位格式設成「文字」。<br>如果沒有訂單編號可以用，可以改用託運單號當編號：刷退回件查得到，但用訂單編號會查不到。${noTrk ? `<br>其中 ${noTrk} 筆也沒有託運單號，會略過。` : ''}</div>
+    <div class="foot"><button class="b p" data-v="">先不匯入，回去修檔案</button><button class="b" data-v="alt">這 ${bad.length} 筆改用託運單號當編號，繼續匯入</button></div>`);
 }
 async function importMaster(files){
   const pid = $('impProj').value;
@@ -2011,9 +2088,14 @@ async function importMaster(files){
     let tables;
     try{ tables = await readTable(file); } catch(e){ out.push(`✗ ${file.name}：讀取失敗 ${e}`); continue; }
     for(const t of tables){
-      const rows = parseShipmentAoa(t.aoa);
+      const pr = parseShipment(t.aoa); let rows = pr && pr.rows;
+      if(pr && pr.err){ out.push(`✗ ${t.name}：${pr.err}`); continue; }
       if(!rows){ if(tables.length === 1) out.push(`✗ ${t.name}：找不到出貨表標題列（需含 十碼貨號 / 收貨人 / 訂單編號(欄1) 等）`); continue; }
+      if(pr.noNo) out.push(`⚠ ${t.name}：${pr.noNo} 筆沒有訂單編號，已略過`);
       if(!rows.length){ continue; }
+      const bad = rows.filter(r => r.badNo), ask = bad.filter(r => !(r.tracking && IDX.track[r.tracking]));   // 之前已經用託運單號匯入過的，不用再問
+      if(ask.length && !await askBadNo(t.name, rows, ask)){ out.push(`✗ ${t.name}：沒有匯入（${ask.length} 筆訂單編號不能用：${ask.slice(0,5).map(r => `單序 ${r.seq||'—'}「${r.orderNo}」`).join('、')}）`); continue; }
+      bad.forEach(fixBadNo); rows = rows.filter(r => r.orderNo); rows.forEach(r => delete r.badNo);
       let a=0, u=0;
       for(const r of rows){
         r.file = file.name;
@@ -2058,6 +2140,7 @@ async function importMaster(files){
   if(relinked) out.push(`先前找不到主檔的案件已重新對上 ${relinked} 筆`);
   if(diffs.length) out.push(`\n⚠ ${diffs.length} 筆收件資訊與既有資料不同，已以「這次匯入的檔案」為準（舊值保留在訂單歷程）：\n` + diffs.slice(0,30).join('\n') + (diffs.length>30?`\n…其餘 ${diffs.length-30} 筆`:''));
   if(reship.length) out.push(`\nℹ ${reship.length} 筆是同訂單的另一筆託運單（補寄/重寄），未覆蓋原始出貨，已記入訂單歷程；要回填到案件請用「待出貨 → 回填託運單號」：\n` + reship.join('\n'));
+  { const n = RS.rows.filter(r => rsEval(r).k !== 'wait' && r.waited).length; if(n) out.push(`\n📥 退回登記的待查清單有 ${n} 件對到了，請到「退回登記」確認後建立`); }
   $('impOut').style.display = 'block'; $('impOut').textContent = out.join('\n');
   renderAll();
 }
@@ -2148,7 +2231,7 @@ function renderSettings(){ $('setRes').value = RESOLUTIONS().join('、'); $('set
 
 /* ================= 備份 ================= */
 function downloadBackup(){
-  const data = {app:'ezfun-aftersales', version:VERSION, exportedAt:nowIso(), main:DB, orders:ORDERS};
+  const data = {app:'ezfun-aftersales', version:VERSION, exportedAt:nowIso(), main:DB, orders:ORDERS, retscan:RS};
   const blob = new Blob([JSON.stringify(data)], {type:'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = `換補貨案件備份_${today().replace(/-/g,'')}_${pad(new Date().getHours())}${pad(new Date().getMinutes())}.json`;
@@ -2161,13 +2244,13 @@ async function restoreBackup(file){
   if(data.app !== 'ezfun-aftersales') return alert('不是本工具的備份檔');
   const mode = prompt(`備份時間：${data.exportedAt}\n專案 ${data.main.projects.length} 個、案件 ${data.main.cases.length} 筆\n\n輸入 1 = 整個取代目前資料\n輸入 2 = 合併（同 ID 以備份檔為準）`, '2');
   if(mode === '1'){
-    DB = Object.assign(DB, data.main); ORDERS = data.orders || {}; clearTimeout(_saveT); await saveForce();
+    DB = Object.assign(DB, data.main); ORDERS = data.orders || {}; clearTimeout(_saveT); await saveForce(); await rsUpdate(S => { S.rows = (data.retscan||{}).rows || []; });
   } else if(mode === '2'){
     for(const p of data.main.projects){ const i = DB.projects.findIndex(x=>x.id===p.id); if(i>=0) DB.projects[i] = p; else DB.projects.push(p); }
     for(const c of data.main.cases){ const i = DB.cases.findIndex(x=>x.id===c.id); if(i>=0) DB.cases[i] = c; else DB.cases.push(c); }
     for(const pid in data.orders) ORDERS[pid] = Object.assign(ORDERS[pid]||{}, data.orders[pid]);
   } else return;
-  if(mode === '2') for(const pid in ORDERS) await saveOrders(pid);
+  if(mode === '2'){ for(const pid in ORDERS) await saveOrders(pid); await rsUpdate(S => { for(const r of (data.retscan||{}).rows || []) if(!S.rows.some(x => x.id === r.id || x.no === r.no)) S.rows.push(r); }); }
   rebuildIndex(); saveMain(); renderAll(); toast('還原完成');
 }
 
@@ -2417,6 +2500,163 @@ function timelineHtml(pid, orderNo){
   return `<table class="t tl">${ev.map(e => `<tr${e.cid?` class="click" onclick="openCase('${e.cid}')"`:''}><td class="mute" style="white-space:nowrap">${esc(String(e.t).slice(0,16))}</td><td><span class="tag ty ty-${esc(e.k)}">${esc(e.k)}</span></td><td${e.hl?' style="background:#fff8c5"':''}>${esc(e.m)}</td></tr>`).join('')}</table>`;
 }
 
+/* ================= 退回登記（v2026-12-30） =================
+   RS.rows 存在 kv「retscan」：刷進來的每一件。對得到訂單的可以建立，對不到的留著當待查；每次畫面都重新比對，所以匯入主檔後會自動對上。
+   一件 {id, no, n 刷幾次, at 退回日, tel, name 標籤上的電話和收件人, sel:{pid, orderNo} 人工確認的訂單, waited 曾經對不到} */
+let RS = {rows:[]}, RSF = {busy:false, stop:false};
+async function rsUpdate(fn){
+  RS = await kvAtomic(['retscan'], (got, put) => { const S = got.get('retscan') || {rows:[]}; fn(S); put('retscan', S); return S; });
+  tellTabs(); renderRet(); return RS;
+}
+async function rsReload(){ const S = (await kvGet('retscan')) || {rows:[]}; if(JSON.stringify(S) === JSON.stringify(RS)) return; RS = S; const a = document.activeElement; if(!(a && a.closest && a.closest('#rsWait'))) renderRet(); }
+/** 這一件是什麼：back 寄不到退回｜ret 來回件回程｜pick 收回件｜more 補刷還差的件數｜done 登記過了｜wait 待查 */
+function rsEval(r){
+  const tk = r.sel ? {pid:r.sel.pid, orderNo:r.sel.orderNo, leg:'orig'} : findTrack(r.no) || (IDX.order[r.no] && {pid:IDX.order[r.no][0], orderNo:r.no, leg:'orig'});
+  const o = tk && (ORDERS[tk.pid]||{})[tk.orderNo]; if(!o) return {k:'wait'};
+  const base = {pid:tk.pid, orderNo:tk.orderNo, o, leg:tk.leg, c:tk.c, t:tk.t, all:Math.max(1, tk.leg === 'orig' && !r.sel ? parseInt(o.pieces) || 1 : 1)};
+  if(tk.leg === 'ret') return {...base, k:tk.t.retDate ? 'done' : 'ret'};
+  if(tk.leg === 'back') return {...base, k:taskDone(tk.t) ? 'done' : 'pick'};
+  const no = r.sel || !findTrack(r.no) ? cleanNo(o.tracking) || r.no : r.no;
+  const short = DB.cases.find(c => !c.cancelled && c.retShort && c.retShort.no === no); if(short) return {...base, k:'more', c:short, no};
+  const p = retToPreview({orderNo:tk.orderNo, pid:tk.pid, tracking:no, name:'', phone:'', address:'', reason:'', cod:'', contents:'', seq:''}, r.at);
+  return {...base, k:p.action === 'skip' ? 'done' : 'back', p, no};
+}
+let _ac = null;
+function beep(ok){ try{ _ac = _ac || new AudioContext(); const o = _ac.createOscillator(), g = _ac.createGain(); o.frequency.value = ok ? 1200 : 300; g.gain.value = .15; o.connect(g); g.connect(_ac.destination); o.start(); o.stop(_ac.currentTime + (ok ? .08 : .35)); }catch(e){} }
+function rsSay(txt, ok){ $('rsMsgBar').textContent = txt; $('rsMsgBar').style.color = ok ? 'var(--ok)' : 'var(--bad)'; beep(ok); }
+async function rsAdd(raw){
+  const no = cleanNo(raw); if(!no) return;
+  if(no.length < 6) return rsSay(`「${no}」太短，不是單號，請再刷一次`, false);
+  let again = false, row; const at = $('rsDate').value || today();
+  await rsUpdate(S => { row = S.rows.find(x => x.no === no); if(row){ again = true; if((row.n||1) < rsEval(row).all) { row.n = (row.n||1) + 1; again = 'more'; } } else { row = {id:uid(), no, n:1, at}; if(rsEval(row).k === 'wait') row.waited = true; S.rows.unshift(row); } });
+  const e = rsEval(row);
+  if(again === 'more') return rsSay(`✓ ${no}：已刷 ${row.n}／${e.all} 件`, true);
+  if(again) return rsSay(`${no} 已經刷過了，不用再刷`, false);
+  if(e.k === 'wait') return rsSay(`⚠ ${no} 找不到訂單，放到「待查」，可以繼續刷下一件`, false);
+  if(e.k === 'done') return rsSay(`${no} 之前已經登記過了（${e.o.name}）`, false);
+  rsSay(`✓ ${no}　${e.o.name}　${{ret:'來回件的回程', pick:'收回件', back:'寄不到退回', more:'補刷還差的件數'}[e.k]}${e.all > 1 ? `　已刷 1／${e.all} 件` : ''}`, true);
+}
+const rsAddAll = txt => String(txt).split(/[\n\t,，;；]+/).map(x => x.trim()).filter(Boolean).reduce((p, x) => p.then(() => rsAdd(x)), Promise.resolve());
+$('rsIn').addEventListener('keydown', e => { if(e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); const v = e.target.value; e.target.value = ''; rsAddAll(v); });
+$('rsIn').addEventListener('paste', e => { const v = e.clipboardData.getData('text'); if(/[\n\t]/.test(v.trim())){ e.preventDefault(); rsAddAll(v); } });
+const rsDel = id => rsUpdate(S => { S.rows = S.rows.filter(r => r.id !== id); });
+const rsSet = (id, k, v) => rsUpdate(S => { const r = S.rows.find(r => r.id === id); if(r) r[k] = v; });
+/** 標籤電話數字＋收件人姓名：數字符合訂單編號數字的全部或開頭，姓名要一樣 */
+function labelMatch(tel, name, orderNo, names){ const d = String(tel||'').replace(/\D/g, ''), n = normName(name); return d.length >= 6 && String(orderNo).replace(/\D/g, '').startsWith(d) && (!name || names.some(x => normName(x) === n)); }
+function rsCands(r){
+  if(!r.tel || !r.name) return null; const hit = [], other = [];
+  for(const pid in ORDERS) for(const no in ORDERS[pid]){ if(!labelMatch(r.tel, '', no, [])) continue; const o = ORDERS[pid][no];
+    const ns = [o.name, ...DB.cases.filter(c => c.orderNo === no && c.pid === pid).map(c => c.newName)]; (labelMatch(r.tel, r.name, no, ns) ? hit : other).push({pid, o}); }
+  return {hit, other:other.length};
+}
+function rsFind(id){ const g = k => document.querySelector(`#rsWait [data-${k}="${id}"]`).value.trim(), tel = g('tel'), name = g('name');
+  if(!tel || !name) return toast('標籤電話和收件人都要填，才不會對錯人'); if(tel.replace(/\D/g, '').length < 6) return toast('標籤電話至少要 6 個數字');
+  rsUpdate(S => { const r = S.rows.find(r => r.id === id); if(r) Object.assign(r, {tel, name}); }); }
+function renderRet(){
+  if(!$('rsOk')) return;
+  const L = RS.rows.map(r => ({r, e:rsEval(r)})), ok = L.filter(x => x.e.k !== 'wait'), wait = L.filter(x => x.e.k === 'wait'), go = ok.filter(x => x.e.k !== 'done');
+  $('retBadge').innerHTML = RS.rows.length ? ` <span class="tag" style="background:var(--warn-soft);color:var(--warn)">${RS.rows.length}</span>` : '';
+  $('rsOkTitle').textContent = `可以建立（${go.length} 件）`; $('rsGo').disabled = !go.length; $('rsGo').textContent = `建立 ${go.length} 件`;
+  const K = {back:['包裹已退回倉庫', 'st-待處理'], ret:['來回件回程 → 已收回', 'st-已完成'], pick:['收回件 → 已收回', 'st-已完成'], more:['補刷還差的件數', 'st-處理中'], done:['登記過了，會略過', 'st-已取消']};
+  const date = r => `<input type="date" value="${esc(r.at)}" style="width:128px" onchange="rsSet('${r.id}','at',this.value||today())">`, del = r => `<button class="b s d" onclick="rsDel('${r.id}')">移除</button>`;
+  $('rsOk').innerHTML = !ok.length ? '<tr><td class="empty">還沒有刷到對得上的包裹</td></tr>' : '<tr><th>單號</th><th>退回日</th><th>訂單</th><th>會怎麼登記</th><th></th></tr>' + ok.map(({r, e}) => { const stop = e.k === 'back' ? previewStop(e.p) : null;
+    return `<tr><td><b>${esc(r.no)}</b>${e.all > 1 ? `<div class="${(r.n||1) < e.all ? 'warnline' : 'infoline'}">已刷 ${r.n||1}／${e.all} 件</div>` : ''}${r.sel ? '<div class="infoline">人工確認</div>' : ''}</td><td>${date(r)}</td>
+      <td><b>${esc(e.orderNo)}</b><div>${esc(e.o.name)}　${esc(e.o.phone)}</div><div class="mute">${esc(projName(e.pid))}｜${esc(e.o.contents)}</div></td>
+      <td><span class="tag ${K[e.k][1]}">${K[e.k][0]}</span>${e.k === 'back' ? `<div class="mute">${e.p.action === 'merge' ? '併入既有案件' : '新增案件'}</div>` : ''}${stop ? stopHtml(stop) + '<div class="warnline">這件是舊包裹，通常歸倉就好</div>' : ''}</td>
+      <td>${r.sel ? `<button class="b s" onclick="rsSet('${r.id}','sel',null)">對錯了，重找</button> ` : ''}${del(r)}</td></tr>`; }).join('');
+  $('rsWaitTitle').textContent = `待查（${wait.length} 件）`;
+  $('rsWait').innerHTML = !wait.length ? '<tr><td class="empty">沒有待查的包裹</td></tr>' : '<tr><th>單號</th><th>退回日</th><th>標籤上的寄件電話／收件人</th><th>可能是這張</th><th></th></tr>' + wait.map(({r}) => { const m = rsCands(r);
+    return `<tr><td><b>${esc(r.no)}</b></td><td>${date(r)}</td>
+      <td><div class="row" style="gap:4px"><input data-tel="${r.id}" value="${esc(r.tel||'')}" placeholder="電話，例：2499-0305" style="width:140px"><input data-name="${r.id}" value="${esc(r.name||'')}" placeholder="收件人姓名" style="width:100px" onkeydown="if(event.key==='Enter'&&!event.isComposing)rsFind('${r.id}')"><button class="b s" onclick="rsFind('${r.id}')">找</button></div></td>
+      <td>${!m ? '<span class="mute">—</span>' : !m.hit.length ? `<span class="warnline">${m.other ? `電話數字符合 ${m.other} 張，但姓名都不一樣，請再看一次標籤` : '找不到，可以試試下面的廠商資料夾'}</span>` : m.hit.slice(0,10).map(({pid, o}) => `<div class="it" style="border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-bottom:4px"><b>${esc(o.orderNo)}</b>　${esc(o.name)}　${esc(o.phone)}<div class="mute">${esc(projName(pid))}｜${esc(o.address)}<br>${esc(o.contents)}${o.tracking ? `｜原單號 ${esc(o.tracking)}` : ''}</div><button class="b s p" onclick="rsSet('${r.id}','sel',{pid:'${pid}',orderNo:this.dataset.no})" data-no="${esc(o.orderNo)}">就是這張</button></div>`).join('')}</td>
+      <td>${del(r)}</td></tr>`; }).join('');
+  $('rfClients').innerHTML = [...new Set(DB.projects.map(p => p.client || p.sender).filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('');
+}
+async function rsCommit(){
+  const n = {new:0, merge:0, back:0, more:0, done:0}, gone = [], notes = [];
+  const all = RS.rows.map(r => ({r, e:rsEval(r)})).filter(x => x.e.k !== 'wait'), less = all.filter(x => x.e.k === 'back' && (x.r.n||1) < x.e.all);
+  if(!all.length) return; if(less.length && !confirm(`${less.length} 張訂單還沒刷齊：\n${less.map(({r, e}) => `${r.no} ${e.o.name}：已刷 ${r.n||1}／${e.all} 件`).join('\n')}\n\n先建立，案件會註明還差幾件。要繼續嗎？`)) return;
+  for(const {r} of all){ const e = rsEval(r);   // 前一件建立後情況可能變了，每件重新判斷
+    gone.push(r.id);
+    if(e.k === 'done'){ n.done++; continue; }
+    if(e.k === 'ret'){ e.t.retDate = r.at; if(e.t.tracking || e.t.state === '已寄出') e.t.state = '已收回'; addLog(e.c, `退回登記：來回件回程 ${r.no} ${md(r.at)} 已回${e.t.state === '已收回' ? ' → 已收回' : '，但去程還沒寄出'}`); n.back++; continue; }
+    if(e.k === 'pick'){ if(!e.t.callDate && ['已建單','已叫件'].includes(e.t.state)) e.t.callDate = e.t.date || ''; e.t.state = '已收回'; e.t.date = r.at; addLog(e.c, `退回登記：收回件 ${r.no} → 已收回（${md(r.at)}）`); n.back++; continue; }
+    if(e.k === 'more'){ const s = e.c.retShort; s.got += r.n||1; addLog(e.c, `退回登記：${s.no} 又收到 ${r.n||1} 件，共 ${Math.min(s.got, s.all)}／${s.all} 件`); if(s.got >= s.all) delete e.c.retShort; n.more++; continue; }
+    const x = commitList([e.p]); n.new += x.nNew; n.merge += x.nMerge; notes.push(...x.notAdded);
+    const c = getCase(e.p.caseId); if(!c) continue;
+    if(r.sel && r.no !== e.no){ if(!(c.retParcels||[]).includes(r.no)) c.retParcels.push(r.no); addLog(c, `退回標籤單號 ${r.no}：用標籤電話 ${r.tel||''}、收件人 ${r.name||''} 人工確認是這張訂單`); }
+    if((r.n||1) < e.all){ c.retShort = {no:e.no, got:r.n||1, all:e.all}; const w = `退回 ${r.n||1}／${e.all} 件，還差 ${e.all - (r.n||1)} 件`; c.notes = [c.notes, w].filter(Boolean).join('\n'); addLog(c, w); }
+  }
+  await saveMainNow(); DB.meta.changes = (DB.meta.changes||0) + 1; saveMain(false);
+  await rsUpdate(S => { S.rows = S.rows.filter(r => !gone.includes(r.id)); }); renderCases(); renderShip();
+  const left = RS.rows.length;
+  rsSay(`已完成：新增案件 ${n.new}、併入 ${n.merge}${n.back ? `、已收回 ${n.back}` : ''}${n.more ? `、補登件數 ${n.more}` : ''}${n.done ? `、之前登記過略過 ${n.done}` : ''}${left ? `；還有 ${left} 件待查` : ''}`, true);
+  if(notes.length) alert(notes.join('\n')); $('rsIn').focus();
+}
+/* ----- 廠商資料夾：每家選一次，之後記住（kv「dir:廠商」存資料夾代號，不進備份檔）。只讀不寫 ----- */
+const RF_YES = /單號|summary|託運|物流|店到店成功|交貨便|宅配/i, RF_NO = /上傳|出庫單|出庫檔|統計|入庫|庫存|密碼|帳號|匯入|範本|清單|報價|^~\$/i;
+const rfClient = () => $('rfClient').value.trim();
+async function renderDir(){ const c = rfClient(), h = c && await kvGet('dir:' + c); $('rfDir').textContent = !c ? '' : h ? `資料夾：${h.name}` : '還沒選資料夾'; }
+async function rfPick(){
+  const c = rfClient(); if(!c) return toast('請先選廠商');
+  if(!window.showDirectoryPicker) return alert('這個瀏覽器不能選資料夾，請用電腦版 Chrome 或 Edge。');
+  let h; try{ h = await showDirectoryPicker({id:'vendor', mode:'read'}); }catch(e){ return; }
+  await kvSet('dir:' + c, h); renderDir(); return h;
+}
+async function* rfWalk(dir, path=''){
+  for await (const h of dir.values()){ if(RSF.stop) return;
+    if(h.kind === 'directory') yield* rfWalk(h, path + h.name + '/');
+    else if(/\.(xlsx?|csv)$/i.test(h.name) && RF_YES.test(h.name) && !RF_NO.test(h.name)) yield {h, path:path + h.name};
+  }
+}
+/** 找到的訂單放進廠商的日常分類；別的專案已有同一張單，就記成那張單的另一筆託運單 */
+function rfTake(client, r, file){
+  if(r.badNo) fixBadNo(r); delete r.badNo; r.file = file; r.station = {};
+  const f = findOrder(r.orderNo, '', orderWho(r));
+  if(f && sameWho(orderWho(r), orderWho(f.order))){
+    if(r.tracking && !f.order.tracking) f.order.tracking = r.tracking;
+    else if(r.tracking && cleanNo(f.order.tracking) !== r.tracking && !(f.order.history||[]).some(h => h.new === r.tracking)) (f.order.history = f.order.history || []).push({t:r.createdAt || nowIso(), field:'另一筆託運單', old:'', new:r.tracking, file, info:`${r.createdAt} ${r.name} ${r.address}`});
+    rebuildIndex(); return f.pid;
+  }
+  let P = DB.projects.find(p => p.kind === 'daily' && (p.client === client || p.name === `${client}-日常`));
+  if(!P){ P = {id:uid(), name:`${client}-日常`, kind:'daily', client, sender:client, createdAt:nowIso(), orderCount:0}; DB.projects.push(P); }
+  const O = ORDERS[P.id] = ORDERS[P.id] || {}; if(O[r.orderNo] && r.tracking) r.orderNo = r.tracking;   // 同編號不同人：改用託運單號，不能蓋掉別人的
+  O[r.orderNo] = r; P.orderCount = Object.keys(O).length; rebuildIndex(); return P.id;
+}
+async function rfSearch(){
+  if(RSF.busy){ RSF.stop = true; return; }
+  const c = rfClient(); if(!c) return toast('請先選廠商'); const want = () => RS.rows.filter(r => rsEval(r).k === 'wait');
+  if(!want().length) return toast('沒有待查的包裹');
+  let dir = await kvGet('dir:' + c); if(!dir){ dir = await rfPick(); if(!dir) return; }
+  try{ if(await dir.queryPermission({mode:'read'}) !== 'granted' && await dir.requestPermission({mode:'read'}) !== 'granted') return toast('沒有允許讀取資料夾'); }catch(e){ return alert('打不開這個資料夾，請按「選資料夾」重新選一次。\n' + e); }
+  RSF = {busy:true, stop:false}; $('rfGo').textContent = '⏹ 停止'; const out = $('rfOut'), say = t => { out.style.display = 'block'; out.textContent = t; }, log = [], pids = new Set(); let done = 0, bad = 0;
+  try{
+    say('正在看資料夾裡有哪些檔案…');
+    const from = Date.now() - (+$('rfDays').value || 90) * 864e5, files = [];
+    for await (const x of rfWalk(dir)){ try{ const f = await x.h.getFile(); if(f.lastModified >= from && f.size < 15e6) files.push({f, path:x.path}); }catch(e){ bad++; } }
+    files.sort((a, b) => b.f.lastModified - a.f.lastModified);
+    const near = [], later = new Map(); let seen = new Set();   // later：編號遺失的檔案先記著，別的檔案有正確編號就用那個
+       // near：電話數字＋姓名符合的，帶進來給人確認
+    for(const {f, path} of files){ const w = want(), left = w.filter(r => !near.includes(r.id)); if(RSF.stop || !left.length) break;
+      say(`正在找 ${left.length} 件：第 ${++done}／${files.length} 個檔案\n${path}${log.length ? '\n\n' + log.join('\n') : ''}`);
+      let tables; try{ tables = await readTable(f); }catch(e){ bad++; continue; }
+      for(const t of tables){ const pr = parseShipment(t.aoa); for(const o of (pr && pr.rows) || []){
+        const hit = o.tracking && left.find(r => r.no === o.tracking || (/^[A-Z]\d{7}$/.test(o.tracking) && r.no.length === 12 && r.no.startsWith(o.tracking)) || (/^\d{11}$/.test(o.tracking) && r.no.match(/^(\d{8})3000\d{4}$/) && r.no.slice(0,8) === o.tracking.slice(-8)));
+        const lab = !hit && !o.badNo && left.find(r => r.tel && r.name && labelMatch(r.tel, r.name, o.orderNo, [o.name])); if(!hit && !lab) continue;
+        if(hit && o.badNo){ if(!later.has(hit.id)) later.set(hit.id, {o, hit, f, path}); continue; }
+        const key = o.orderNo + '|' + o.tracking; if(seen.has(key)) continue; seen.add(key);
+        pids.add(rfTake(c, o, f.name)); if(lab) near.push(lab.id);
+        log.push(hit ? `✓ ${hit.no} → ${o.orderNo} ${o.name}（${path}）` : `？ ${lab.no}：電話和姓名符合 ${o.orderNo} ${o.name}，請在待查按「就是這張」（${path}）`); } }
+      await new Promise(r => setTimeout(r));
+    }
+    for(const {o, hit, f, path} of later.values()) if(rsEval(hit).k === 'wait'){ const was = o.orderNo; pids.add(rfTake(c, o, f.name)); log.push(`✓ ${hit.no} → ${o.name}，檔案裡的訂單編號「${was}」不能用，改用託運單號當編號（${path}）`); }
+    for(const pid of pids) await saveOrders(pid); if(pids.size) await saveMainNow();
+    const left = want().length;
+    say(`${RSF.stop ? '已停止。' : '找完了。'}看了 ${done} 個檔案${files.length ? '' : `（最近 ${$('rfDays').value} 天沒有物流單號檔，可以把天數改大，或確認資料夾選對）`}${bad ? `，${bad} 個檔案打不開` : ''}；還有 ${left} 件待查。${log.length ? '\n\n' + log.join('\n') : ''}`);
+  }catch(e){ say('找到一半出錯：' + e); }
+  finally{ RSF.busy = false; $('rfGo').textContent = '🔍 開始找'; renderAll(); }
+}
+
 /* ================= 訂單查詢 ================= */
 function searchOrders(q){
   q = q.trim().toLowerCase(); if(!q) return [];
@@ -2620,7 +2860,9 @@ async function backfillTracking(files){
   for(const file of files){
     const tables = await readTable(file);
     for(const tb of tables){
-      const rows = parseShipmentAoa(tb.aoa); if(!rows) continue;
+      const pr = parseShipment(tb.aoa); if(pr && pr.err) out.push(`✗ ${tb.name}：${pr.err}`); if(!pr || !pr.rows) continue;
+      const badN = pr.rows.filter(r => r.badNo), rows = pr.rows.filter(r => !r.badNo);
+      if(badN.length) out.push(`⚠ ${tb.name}：${badN.length} 筆的訂單編號不能用，沒有回填，請到案件裡手動填：${badN.slice(0,10).map(r => `${r.name} ${r.tracking}（編號「${r.orderNo}」）`).join('、')}`);
       let f = 0, skipOrig = 0, noCase = 0;
       for(const r of rows){
         if(!r.tracking || used.has(r.tracking)) continue;
@@ -2873,7 +3115,7 @@ document.addEventListener('visibilitychange', () => { if(document.visibilityStat
 /* order-batcher 的「打開這筆案件」：#call=來電代號（只有亂數代號，沒有個資） */
 function openByHash(){ if(location.hash === '#pickup'){ history.replaceState(null, '', location.pathname + location.search); gotoTab('ship'); $('rtHead').scrollIntoView(); return; } const m = location.hash.match(/^#call=([\w-]+)$/); if(!m) return; const c = DB.cases.find(c => (c.calls||[]).some(x => x.id === m[1])); history.replaceState(null, '', location.pathname + location.search); if(c){ gotoTab('cases'); openCase(c.id); } }
 window.addEventListener('hashchange', () => pullInbox().then(openByHash));
-if(AS_BC) AS_BC.onmessage = () => pullInbox();
+if(AS_BC) AS_BC.onmessage = () => { pullInbox(); rsReload(); };
 
 /* ================= 搬家提示：舊的本機檔（file://）（v2026-12-17） ================= */
 const NEW_HOME = 'https://jay77jay.github.io/after-service/';

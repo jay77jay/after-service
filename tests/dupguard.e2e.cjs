@@ -12,7 +12,7 @@ const row = (seq, no, name, phone, trk, st = '', res = '') => ['2026-12-01 10:00
     await ev(pid => { $('impProj').value = pid; $('impStation').checked = true; }, pid);
     const b64 = fs.readFileSync(f).toString('base64');
     return ev(async ([b, n]) => { const u = Uint8Array.from(atob(b), c => c.charCodeAt(0)); await importMaster([new File([u], n)]); return $('impOut').textContent; }, [b64, name]); };
-  await imp('P1', 'a.xlsx', [row(1, 'AA0001', '王小明', '0911000001', '388-744-1001'), row(2, 'AA0002', '李小華', '0911000002', '3887441002'), row(3, 'AA0003', '陳大文', '0911000003', '3887441003'), row(4, '1', '甲客人', '0911000004', '3887441004'), row(5, 'AA0005', '林五', '0911000005', '3887441005'), row(6, 'AA0006', '周六', '0911000006', '3887441006')]);
+  await imp('P1', 'a.xlsx', [row(1, 'AA0001', '王小明', '0911000001', '388-744-1001'), row(2, 'AA0002', '李小華', '0911000002', '3887441002'), row(3, 'AA0003', '陳大文', '0911000003', '3887441003'), row(4, '10001', '甲客人', '0911000004', '3887441004'), row(5, 'AA0005', '林五', '0911000005', '3887441005'), row(6, 'AA0006', '周六', '0911000006', '3887441006')]);
   const add = async (no, type, req, btn) => { await ev(() => gotoTab('add')); await p.fill('#manOrder', no); await p.selectOption('#manType', type); await ev(r => { $('manReq').value = r; }, req);
     await p.click('button:has-text("新增並開啟")'); if(btn != null){ await p.waitForSelector('dialog.ask'); const t = await p.locator('dialog.ask').innerText(); await p.click(`dialog.ask button[data-v="${btn}"]`); await p.waitForTimeout(150); await ev(() => closeDrawer()); return t; }
     await p.waitForTimeout(150); const open = await p.locator('dialog.ask').count(); await ev(() => closeDrawer()); return open; };
@@ -29,9 +29,9 @@ const row = (seq, no, name, phone, trk, st = '', res = '') => ['2026-12-01 10:00
   ok('來電紀錄記在同一筆案件', await ev(() => { const a = DB.cases.filter(c => c.orderNo === 'AA0002'); const r = a.length === 1 && a[0].calls.length === 1; DB.cases = DB.cases.filter(c => c.orderNo !== 'AA0002'); closeDrawer(); return r; }));
 
   // --- 跨專案 ---
-  await add('1', '換貨', '甲的問題');
-  await imp('P2', 'b.xlsx', [row(1, '1', '乙客人', '0922000001', '3887442001', '收件人不在'), row(2, 'AA0002', '李小華', '0911000002', '3887442002')]);
-  c = await cases('1'); ok('跨專案撞號、不同人：不會併錯', c.length === 2 && c.some(x => x.pid === 'P2' && x.type === '配送異常'), JSON.stringify(c));
+  await add('10001', '換貨', '甲的問題');
+  await imp('P2', 'b.xlsx', [row(1, '10001', '乙客人', '0922000001', '3887442001', '收件人不在'), row(2, 'AA0002', '李小華', '0911000002', '3887442002')]);
+  c = await cases('10001'); ok('跨專案撞號、不同人：不會併錯', c.length === 2 && c.some(x => x.pid === 'P2' && x.type === '配送異常'), JSON.stringify(c));
   await ev(() => { DB.cases.push(makeCase({pid:'P1', orderNo:'AA0002', type:'換貨', request:'甲專案的案件'})); saveMain(); });
   let out = await imp('P2', 'c.xlsx', [row(2, 'AA0002', '李小華', '0911000002', '3887442002', '電話聯絡不上')]);
   c = await cases('AA0002'); ok('匯入主檔站所回報：併入其他專案未結案案件', c.length === 1 && /電話聯絡不上/.test(c[0].notes) && /併入還沒結案的案件 1 筆/.test(out), out + JSON.stringify(c));
