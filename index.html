@@ -69,6 +69,13 @@ table.t tr.sel td{background:#eef4ff}
 .rs-倉庫作業疏失{color:#a40e26}.rs-品牌方\/商品{color:#6639ba}.rs-消費者{color:#0a3069}.rs-物流{color:#953800}.rs-未判定{color:#999}
 .warnline{color:var(--bad);font-size:12px}
 .infoline{color:var(--warn);font-size:12px}
+.stopline{color:var(--bad);font-size:13px;font-weight:700;background:var(--bad-soft);border:1px solid #ff8182;border-radius:6px;padding:4px 8px;margin:3px 0}
+.stopline .mute{font-weight:400}
+dialog.ask{border:0;border-radius:12px;padding:18px 20px;width:min(620px,92vw);max-height:86vh;overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.35);font-size:14px;color:var(--text)}
+dialog.ask::backdrop{background:rgba(0,0,0,.4)}
+dialog.ask h3{margin:0 0 10px;font-size:17px}
+dialog.ask .it{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0}
+dialog.ask .foot{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .tl td{padding:4px 8px;font-size:12px}
 .res{display:inline-block;font-size:12px;color:#1a7f37;font-weight:600;margin-left:2px;white-space:nowrap}
 .res.res-auto{font-weight:400;color:#57606a}
@@ -363,7 +370,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-26-001';
+const VERSION = 'v2026-12-30-001';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -665,14 +672,134 @@ function rebuildIndex(){
     for(const no in ORDERS[pid]){
       const o = ORDERS[pid][no];
       (IDX.order[no] = IDX.order[no] || []).push(pid);
-      if(o.tracking) IDX.track[o.tracking] = {pid, orderNo:no};
+      if(o.tracking) IDX.track[cleanNo(o.tracking)] = {pid, orderNo:no, leg:'orig'};
     }
   }
+  // 同訂單的另一筆託運單（補寄／重寄）也要查得回來；跟別張單的原託運單號相同時，以原託運單號為準
+  for(const pid in ORDERS) for(const no in ORDERS[pid]) (ORDERS[pid][no].history || []).forEach(h => { const k = h.field === '另一筆託運單' && cleanNo(h.new); if(k && !IDX.track[k]) IDX.track[k] = {pid, orderNo:no, leg:'other'}; });
 }
-function findOrder(no, pidPref){
+/* 單號：去掉橫線和空白（388-744-1935 → 3887441935） */
+function cleanNo(v){ return String(v ?? '').replace(/[\s\-－–—]/g, '').toUpperCase(); }
+const LEG_NAME = {orig:'原託運單號', other:'同訂單的另一筆託運單（補寄／重寄）', out:'補寄／重寄單號', go:'來回件去程單號', ret:'來回件回程單號', back:'收回單號'};
+/** 用任何一種單號找訂單：原託運單、補寄／重寄、來回件去程與回程、收回。回傳 {pid, orderNo, leg, c, t} */
+function findTrack(v){
+  const k = cleanNo(v); if(!k) return null;
+  const x = IDX.track[k]; let hit = null;
+  for(const c of DB.cases){ if(!c.orderNo) continue;
+    for(const t of (c.tasks||[])){
+      const leg = cleanNo(t.retTracking) === k ? 'ret' : cleanNo(t.tracking) === k ? (t.kind === '收回' ? 'back' : t.kind === '來回件' ? 'go' : 'out') : '';
+      if(leg && (!hit || !c.cancelled)) hit = {pid:c.pid, orderNo:c.orderNo, leg, c, t};
+    }
+  }
+  if(!hit) return x || null;
+  return x && x.orderNo !== hit.orderNo ? x : x && x.leg === 'orig' ? Object.assign({}, hit, x) : hit;
+}
+/* ===== 防止重複建案、重複寄貨（v2026-12-30） =====
+   同一張訂單：同專案看訂單編號；跨專案要編號相同，而且姓名或電話也相同（短編號不同客戶會撞號） */
+const whoOf = c => { const o = caseOrder(c) || {}; return {names:[o.name, c.reqName, c.newName], phones:[o.phone, c.newPhone, ...String(c.reqPhone||'').split('/')]}; };
+function sameWho(a, b){
+  const N = x => (x.names||[]).map(normName).filter(Boolean), P = x => (x.phones||[]).map(normPhone).filter(Boolean);
+  const bn = N(b), bp = P(b); return N(a).some(n => bn.includes(n)) || P(a).some(p => bp.includes(p));
+}
+/** 同訂單的案件（不含已取消）：same＝確定同一張單、hint＝只有編號相同 */
+function sameOrderCases(pid, orderNo, who){
+  const same = [], hint = [];
+  if(orderNo) for(const c of DB.cases){ if(c.orderNo !== orderNo || c.cancelled) continue;
+    ((c.pid && c.pid === pid) || sameWho(who || {}, whoOf(c)) ? same : hint).push(c); }
+  return {same, hint, open:same.filter(isOpen)};
+}
+const orderWho = (o, p) => ({names:[o && o.name, p && p.name], phones:[o && o.phone, ...String((p && p.phone) || '').split('/')]});
+const hintText = hint => `別的專案也有編號相同的案件，但姓名、電話都不同，沒有併在一起：${hint.slice(0,3).map(c => `${projName(c.pid)} ${(whoOf(c).names.find(Boolean))||''}（${c.type}）`).join('、')}`;
+/** 這張訂單補寄／重寄過的包裹，依日期排。back＝已經退回倉庫 */
+function shipsOf(pid, orderNo, who, exceptTid){
+  const cs = sameOrderCases(pid, orderNo, who).same, out = [], seen = new Set(), retNos = new Set();
+  const cancelled = DB.cases.filter(c => c.cancelled && c.orderNo === orderNo && c.pid === pid);   // 案件取消了，但貨已經寄出去的也要算
+  const parcels = new Set(cs.flatMap(c => (c.retParcels||[]).map(cleanNo)));
+  const o = (ORDERS[pid]||{})[orderNo], orig = cleanNo(o && o.tracking);
+  [...cs, ...cancelled].forEach(c => (c.tasks||[]).forEach(t => {
+    if(t.retTracking) retNos.add(cleanNo(t.retTracking)); if(t.kind === '收回' && t.tracking) retNos.add(cleanNo(t.tracking));
+    if(!KINDS[t.kind].out || t.id === exceptTid) return;
+    const no = cleanNo(t.tracking); if(!no && !['已寄出','已送達','已收回','退回'].includes(t.state)) return;
+    if(no && (no === orig || seen.has(no))) return; if(no) seen.add(no);
+    const back = t.state === '退回' || (no && parcels.has(no)) || (!(c.retParcels||[]).length && !!c.returnedToWh && !!t.date && c.returnedToWh > t.date);
+    out.push({no, date:t.date||'', kind:t.kind === '來回件' ? '來回件去程' : '寄出', back, c, t});
+  }));
+  ((o && o.history) || []).forEach(h => { const no = h.field === '另一筆託運單' ? cleanNo(h.new) : '';
+    if(!no || seen.has(no) || no === orig || retNos.has(no) || (/^\d{10}$/.test(no) && no[0] !== '3')) return;   // 3 開頭＝寄出，其他＝回收（跟「回填託運單號」同一個規則）
+    seen.add(no); out.push({no, date:String(h.t||'').slice(0,10).replace(/\//g,'-'), kind:'另一筆託運單', back:parcels.has(no)}); });
+  return out.map((x, i) => [x, i]).sort((a, b) => a[0].date.localeCompare(b[0].date) || a[1] - b[1]).map(x => x[0]);
+}
+/** 已補寄、還沒退回 → 回傳補寄過的包裹；最後一次補寄已退回倉的不擋，回傳 null */
+function reshipStop(pid, orderNo, who, exceptTid){
+  const L = shipsOf(pid, orderNo, who, exceptTid), last = L[L.length-1];
+  return last && !last.back ? L.filter(x => !x.back) : null;
+}
+const caseStop = (c, exceptTid) => reshipStop(c.pid, c.orderNo, whoOf(c), exceptTid);
+const shipText = L => L.map(x => `${x.no || '（沒填單號）'}${x.date ? `（${md(x.date)} ${x.kind}）` : `（${x.kind}）`}`).join('、');
+const stopHtml = L => L ? `<div class="stopline">⛔ 已補寄，勿重寄：${esc(shipText(L))}</div>` : '';
+/** 開一個確認視窗；按鈕 value 就是回傳值，按 Esc＝'' */
+function askDialog(html, onReady){
+  return new Promise(res => {
+    const d = document.createElement('dialog'); d.className = 'ask'; d.innerHTML = html; document.body.appendChild(d);
+    const done = v => { d.close(); d.remove(); res(v); };
+    d.addEventListener('cancel', e => { e.preventDefault(); done(''); });
+    d.addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if(!b || (b.dataset.v === 'ok' && d.check && !d.check())) return; done(b.dataset.v); });
+    if(onReady) onReady(d); d.showModal();
+  });
+}
+/** 訂單已有未結案案件：'merge'｜'new'｜''（取消） */
+function askMerge(orderNo, open, stop){
+  return askDialog(`<h3>這張訂單已經有還沒結案的案件</h3><div>訂單 <b>${esc(orderNo)}</b></div>
+    ${open.map(c => `<div class="it"><span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span> ${md(c.receivedAt)}　${esc(projName(c.pid))}　<span class="tag st-${caseStatus(c)}">${caseStatus(c)}</span><div class="mute">${esc((c.request||'').slice(0,80))}</div></div>`).join('')}
+    ${stopHtml(stop)}<div class="mute">併入：新的問題和要做的事會加到${open.length > 1 ? '最近的那一筆' : '這一筆'}，不會多開案件。</div>
+    <div class="foot"><button class="b p" data-v="merge">併入既有案件</button><button class="b" data-v="new">另開新案件</button><button class="b" data-v="">取消</button></div>`);
+}
+/** 要再寄一次的確認：rows=[{c, t?, stop}]。勾選＋填原因才放行，回傳放行的 rows；按取消回傳 null */
+async function askReship(rows, okText='確定', allowNone=false){
+  let picked = [];
+  const v = await askDialog(`<h3 style="color:var(--bad)">⛔ 這 ${rows.length} 筆已經補寄過，請不要重複寄</h3>
+    ${rows.map(({c, stop}, i) => `<div class="it"><b>${esc(c.orderNo)}</b>　${esc(effRecipient(c).name)}${stopHtml(stop)}
+      <label><input type="checkbox" data-i="${i}"> 確定要再寄一次</label><div><input data-r="${i}" placeholder="原因（必填），例：補寄的又少一件" style="width:100%;margin-top:6px"></div></div>`).join('')}
+    <div class="warnline" id="rsMsg"></div>
+    <div class="foot"><button class="b" data-v="">取消</button><button class="b p" data-v="ok">${esc(okText)}</button></div>`, d => {
+      d.check = () => { picked = rows.filter((r, i) => d.querySelector(`[data-i="${i}"]`).checked).map(r => { const i = rows.indexOf(r); return Object.assign({}, r, {why:d.querySelector(`[data-r="${i}"]`).value.trim()}); });
+        const msg = !allowNone && !picked.length ? '要再寄一次，請先打勾；不寄請按取消。' : picked.some(r => !r.why) ? '打勾的都要填原因。' : ''; d.querySelector('#rsMsg').textContent = msg; return !msg; };
+    });
+  return v === 'ok' ? picked : null;
+}
+function reshipOk(c, t, stop, why){ t.reshipOk = {at:nowIso(), why, nos:stop.map(x => x.no)}; addLog(c, `已補寄過 ${shipText(stop)}，確認再寄一次，原因：${why}`); }
+/** 匯出前檢查。回傳可以匯出的 rows；取消回傳 null */
+async function guardShip(rows){
+  const blocked = rows.map(r => ({...r, row:r, stop:KINDS[r.t.kind].out ? caseStop(r.c, r.t.id) : null}))
+    .filter(r => r.stop && !(r.t.reshipOk && r.stop.every(x => (r.t.reshipOk.nos||[]).includes(x.no))));   // 確認過、之後又多寄一次 → 再問
+  if(!blocked.length) return rows;
+  const ok = await askReship(blocked, '繼續匯出（沒打勾的不匯出）', true); if(!ok) return null;
+  ok.forEach(r => reshipOk(r.c, r.t, r.stop, r.why)); if(ok.length) saveMain();
+  const no = new Set(blocked.map(r => r.row)); ok.forEach(r => no.delete(r.row));
+  return rows.filter(r => !no.has(r));
+}
+/** 併入案件時補上新問題的任務。已補寄過的不自動加「寄出」，回傳沒加的說明 */
+function mergeTasks(c, type, request){
+  const inWh = !!c.returnedToWh || packageInWarehouse(c.orderNo), stop = caseStop(c); let skipped = '';
+  c.tasks = c.tasks || [];
+  for(let k of defaultTaskKinds(type, request)){
+    const has = f => c.tasks.some(t => f(t) && !taskDone(t) && !taskBad(t));
+    if(k === '通知站所' && inWh && !c.tasks.some(t => KINDS[t.kind].out)) k = '寄出'; // 包裹在倉庫 → 用新資料再寄
+    if(k === '通知站所' && c.tasks.some(t => KINDS[t.kind].out)) continue; // 已重寄，新地址/電話隨重寄出貨，不用再通知站所
+    if(KINDS[k].out){
+      if(has(t => KINDS[t.kind].out)){ if(k === '來回件' && !has(t => KINDS[t.kind].ret)) c.tasks.push(newTask(c, '收回')); continue; }   // 已經有要寄的：一起寄；換貨還要收回舊的
+      if(stop){ skipped = `已補寄 ${shipText(stop)}，沒有自動加「${k}」任務；真的要再寄，請在案件裡按「＋${k}」`; continue; }
+      c.tasks.push(newTask(c, k)); continue;
+    }
+    if(!has(t => t.kind === k)) c.tasks.push(newTask(c, k));
+  }
+  if(skipped) addLog(c, skipped);
+  return skipped;
+}
+function findOrder(no, pidPref, who){
   const pids = IDX.order[no];
   if(!pids || !pids.length) return null;
-  const pid = (pidPref && pids.includes(pidPref)) ? pidPref : pids[0];
+  const pid = (pidPref && pids.includes(pidPref)) ? pidPref : (who && pids.length > 1 && pids.find(p => sameWho(who, orderWho(ORDERS[p][no])))) || pids[0];   // 編號撞號時，先挑姓名或電話相同的
   return {pid, order: ORDERS[pid][no], multi: pids.length > 1};
 }
 function caseOrder(c){ return c.pid && ORDERS[c.pid] ? ORDERS[c.pid][c.orderNo] : null; }
@@ -946,10 +1073,11 @@ function kpiMatch(c, k){
 function caseSearchText(c){
   const o = caseOrder(c) || {};
   return [c.orderNo, c.reqName, c.reqPhone, c.newPhone, c.newAddress, c.request, c.notes, c.typeLabel, o.name, o.phone, o.tracking, o.address, o.contents, String(o.seq||''), ...(c.calls||[]).map(L => [L.tracking, L.reason, L.note].join(' ')),
+    ...(o.history||[]).filter(h => h.field === '另一筆託運單').map(h => h.new), ...(c.retParcels||[]),
     ...(c.tasks||[]).map(t => [t.tracking, t.retTracking, t.name, t.phone, t.contents, t.retContents, t.remark].join(' '))].join(' ').toLowerCase();
 }
 function filteredCases(){
-  const q = F.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const no = cleanNo(F.q), q = /^[\d\s\-－–—]+$/.test(F.q.trim()) && no.length >= 10 && !/^0/.test(no) ? [no] : F.q.trim().toLowerCase().split(/\s+/).filter(Boolean);   // 單號有橫線、空白也找得到
   return scopeCases().filter(c => kpiMatch(c, F.kpi)
     && (!F.type || c.type === F.type) && (!F.resp || (c.resp||'未判定') === F.resp) && (!F.res || caseResolution(c).v === F.res)
     && (!F.from || (c.receivedAt||'') >= F.from) && (!F.to || (c.receivedAt||'') <= F.to)
@@ -1077,7 +1205,8 @@ function renderDrawer(){
   } else {
     h += `<div class="ordbox warnline">⚠ 出貨主檔找不到訂單 ${esc(c.orderNo)}　<button class="b s" onclick="relinkCase('${c.id}')">重新比對</button></div>`;
   }
-  if(c.type === '配送異常' || (c.calls||[]).length) h += callPanel(c);
+  if(!c.cancelled) h += stopHtml(caseStop(c));
+  if(c.type === '配送異常' || (c.calls||[]).length || CALLUI.mode) h += callPanel(c);
   if(c.warnings && c.warnings.length) h += `<div class="warnline" style="margin-bottom:8px">${c.warnings.map(esc).join('<br>')}</div>`;
   h += `<div class="grid3">
     <label class="f">類型${sel(TYPES, c.type, `updCase('${c.id}','type',this.value)`)}</label>
@@ -1221,7 +1350,8 @@ function callUnreply(id){
 function callDel(id){ const c = getCase(id), L = lastCall(c); if(!L || !confirm(`刪除這筆來電紀錄？\n${callText(L)}`)) return; c.calls.pop(); addLog(c, `刪除來電紀錄：${callText(L)}`); CALLUI = {mode:'none'}; saveMain(); renderDrawer(); }
 /** 只記退回日期，不自動重寄：重寄或歸倉等廠商決定 */
 function callBack(id){ const c = getCase(id); if(!confirm('包裹已經退回倉庫了？會記錄今天的日期（下面可以改）。')) return; c.returnedToWh = today(); addLog(c, '包裹退回倉庫'); saveMain(); renderDrawer(); }
-function callReship(id){ const c = getCase(id); if(!confirm(`廠商確定要重寄？\n重寄運費：${freightOf(c)}\n\n會新增一個「寄出」任務，出現在「待出貨」。`)) return; (c.tasks = c.tasks || []).push(newTask(c, '寄出')); addLog(c, `廠商決定重寄，新增「寄出」任務（重寄運費：${freightOf(c)}）`); saveMain(); renderDrawer(); }
+async function callReship(id){ const c = getCase(id), stop = caseStop(c), t = newTask(c, '寄出'); if(stop){ const ok = await askReship([{c, stop}], '新增「寄出」任務'); if(!ok) return; reshipOk(c, t, stop, ok[0].why); }
+  else if(!confirm(`廠商確定要重寄？\n重寄運費：${freightOf(c)}\n\n會新增一個「寄出」任務，出現在「待出貨」。`)) return; (c.tasks = c.tasks || []).push(t); addLog(c, `廠商決定重寄，新增「寄出」任務（重寄運費：${freightOf(c)}）`); saveMain(); renderDrawer(); }
 function callDone(id, why){ const c = getCase(id); c.closed = true; addLog(c, `${why} → 結案`); saveMain(); renderDrawer(); }
 const FIELD_NAMES = {freight:'重寄運費',resolution:'後續處理',type:'類型',resp:'責任歸屬',receivedAt:'通知日期',typeLabel:'分類標籤',newPhone:'新電話',newAddress:'新地址',request:'客戶需求',notes:'處理備註',returnedToWh:'退回倉日期'};
 function updCase(id, f, v){
@@ -1293,6 +1423,7 @@ function ensureReship(c, cond, why){
 }
 function updTask(cid, tid, f, v){
   const c = getCase(cid); const t = c && (c.tasks||[]).find(x=>x.id===tid); if(!t) return;
+  if(f === 'tracking' || f === 'retTracking') v = cleanNo(v);
   if(t[f] === v) return;
   const old = t[f]; t[f] = v;
   if(f === 'state'){
@@ -1306,8 +1437,8 @@ function updTask(cid, tid, f, v){
     addLog(c, `${t.kind} 單號：${v}`);
     if(v && KINDS[t.kind].out && ['待安排','已建單'].includes(t.state)){ t.state = (t.kind === '來回件' && t.retDate) ? '已收回' : '已寄出'; t.date = t.date || today(); addLog(c, `${t.kind}：→ ${t.state}`); }
     if(v && t.kind==='收回' && t.state==='待安排'){ t.state = '已叫件'; t.date = t.date || today(); addLog(c, `收回：→ 已叫件`); }
-    const owner = IDX.track[v];
-    if(owner && owner.orderNo !== c.orderNo) alert(`注意：單號 ${v} 是主檔中訂單 ${owner.orderNo}（${(ORDERS[owner.pid][owner.orderNo]||{}).name||''}）的原託運單號，請確認沒有填錯`);
+    const owner = IDX.track[cleanNo(v)] || findTrack(v);
+    if(owner && owner.orderNo !== c.orderNo) alert(`注意：單號 ${v} 是訂單 ${owner.orderNo}（${((ORDERS[owner.pid]||{})[owner.orderNo]||{}).name||''}）的${LEG_NAME[owner.leg]}，請確認沒有填錯`);
   } else if(f === 'retTracking'){
     addLog(c, `來回件 回程單號：${v}`);
   } else if(f === 'retDate'){
@@ -1336,14 +1467,18 @@ function mergeRoundTrip(cid){
   addLog(c, `寄出＋收回 合併為來回件（去 ${t.tracking||'—'}／回 ${t.retTracking||'—'}）`);
   saveMain(); renderDrawer();
 }
-function addTask(cid, kind){ const c = getCase(cid); c.tasks = c.tasks || []; c.tasks.push(newTask(c, kind)); addLog(c, `新增任務：${kind}`); saveMain(); renderDrawer(); }
+async function addTask(cid, kind){ const c = getCase(cid); c.tasks = c.tasks || []; const t = newTask(c, kind), stop = KINDS[kind].out ? caseStop(c) : null;
+  if(stop){ const ok = await askReship([{c, stop}], `新增「${kind}」任務`); if(!ok) return; reshipOk(c, t, stop, ok[0].why); }
+  c.tasks.push(t); addLog(c, `新增任務：${kind}`); saveMain(); renderDrawer(); }
 function delTask(cid, tid){ const c = getCase(cid); const t = c.tasks.find(x=>x.id===tid); if(!confirm(`刪除任務「${t.kind}」？`)) return; c.tasks = c.tasks.filter(x=>x.id!==tid); addLog(c, `刪除任務：${t.kind}${t.tracking?' '+t.tracking:''}`); saveMain(); renderDrawer(); }
 function deleteCase(id){ if(!confirm('確定刪除此案件？（無法復原，建議用「取消此案件」保留紀錄）')) return; DB.cases = DB.cases.filter(c=>c.id!==id); SEL.delete(id); saveMain(); closeDrawer(); }
 function relinkCase(id){ const c = getCase(id); const f = findOrder(c.orderNo); if(!f) return toast('仍找不到，請確認主檔已匯入'); c.pid = f.pid; addLog(c, '重新比對主檔成功'); saveMain(); renderDrawer(); }
-function newCaseSameOrder(id){
+async function newCaseSameOrder(id){
   const src = getCase(id);
   const type = prompt(`新案件類型（${TYPES.join('、')}）`, src.type); if(!type) return;
   const t = TYPES.includes(type) ? type : '其他';
+  const open = sameOrderCases(src.pid, src.orderNo, whoOf(src)).open;
+  if(open.length){ const v = await askMerge(src.orderNo, open, caseStop(src)); if(!v) return; if(v === 'merge') return mergeManual(open.includes(src) ? src : open[open.length-1], {type:t, label:type, req:''}); }
   const c = makeCase({pid:src.pid, orderNo:src.orderNo, type:t, typeLabel:type, resp:suggestResp(t,''), receivedAt:today(), request:'', reqName:src.reqName, reqPhone:src.reqPhone, newAddress:src.newAddress, newPhone:src.newPhone, source:'manual'});
   DB.cases.push(c); saveMain(); openCase(c.id);
 }
@@ -1353,14 +1488,29 @@ function makeCase(p){
   addLog(c, `建立案件（${({line:'LINE 貼上',excel:'需求 Excel',station:'站所回報',manual:'手動',ob:'同品項訂單批次整理（自動）'})[c.source]||c.source}）`);
   return c;
 }
-function manualAdd(){
+/** 手動的新問題併進既有案件 */
+function mergeManual(c, d){
+  c.notes = [c.notes, `[${md(today())} ${d.label||d.type}] ${d.req||''}`.trim()].filter(Boolean).join('\n');
+  const skipped = mergeTasks(c, d.type, d.req||'');
+  addLog(c, `併入新的問題（${d.label||d.type}）${d.req ? '：' + d.req : ''}`); saveMain();
+  openCase(c.id); if(d.type === '配送異常') callForm(c);   // 物流來電併進別種案件：一樣直接填來電資料
+  toast(skipped ? `已併入既有案件\n${skipped}` : '已併入既有案件', skipped ? 6000 : 2600);
+}
+async function manualAdd(){
   const q = $('manOrder').value.trim();
   if(!q && !$('manName').value.trim() && !$('manPhone').value.trim()) return toast('請輸入訂單編號，或展開下方填收件資料');
-  let f = findOrder(q);
-  if(!f && IDX.track[q]) f = findOrder(IDX.track[q].orderNo, IDX.track[q].pid);
+  const typed = {name:$('manName').value.trim(), phone:$('manPhone').value.trim()}, tk = findTrack(q);
+  let f = findOrder(q, CUR, orderWho(null, typed));
+  if(!f && tk) f = findOrder(tk.orderNo, tk.pid);
   if(!f && q){ const hits = searchOrders(q); if(hits.length === 1) f = {pid:hits[0].pid, order:hits[0].order}; else if(hits.length > 1) return toast(`找到 ${hits.length} 筆，請輸入完整訂單編號`); }
   const type = $('manType').value;
   const req = $('manReq').value.trim();
+  const oNo = f ? f.order.orderNo : tk ? tk.orderNo : q, oPid = f ? f.pid : tk ? tk.pid : $('manPid').value, S = sameOrderCases(oPid, oNo, orderWho(f && f.order, typed));
+  const clear = () => ['manOrder','manName','manPhone','manAddr','manTrack','manContents','manReq'].forEach(id => $(id).value = '');
+  if(S.open.length){
+    const v = await askMerge(oNo, S.open, reshipStop(oPid, oNo, orderWho(f && f.order, typed))); if(!v) return;
+    if(v === 'merge'){ clear(); return mergeManual(S.open[S.open.length-1], {type, label:type, req}); }
+  }
   if(!f){
     const pid = $('manPid').value, name = $('manName').value.trim(), phone = $('manPhone').value.trim(), addr = $('manAddr').value.trim();
     if(!pid) return toast('請先在「專案管理」建立日常分類');
@@ -1369,9 +1519,9 @@ function manualAdd(){
     const o = createManualOrder(pid, {orderNo: isPhoneQ ? '' : q, name, phone: phone || (isPhoneQ ? q : ''), address:addr, tracking:$('manTrack').value.trim(), contents:$('manContents').value.trim()});
     f = {pid, order:o};
   }
-  const c = makeCase({pid:f.pid, orderNo:f.order.orderNo, type, typeLabel:type, resp:suggestResp(type, req), request:req, source:'manual'});
+  const c = makeCase({pid:f.pid, orderNo:f.order.orderNo, type, typeLabel:type, resp:suggestResp(type, req), request:req, source:'manual', warnings:S.hint.length ? [hintText(S.hint)] : []});
   DB.cases.push(c); saveMain();
-  ['manOrder','manName','manPhone','manAddr','manTrack','manContents','manReq'].forEach(id => $(id).value = '');
+  clear();
   openCase(c.id);
 }
 
@@ -1424,10 +1574,11 @@ function parseFreeText(lines){
     const tm = t.match(/^[{｛]\s*([^}｝]+?)\s*[}｝]\s*$/); if(tm){ type = tm[1]; cur = null; continue; }
     const tok = t.replace(/[\s:：]/g,'').replace(/^(訂單|單號|訂單編號|編號)/,'');
     const isPhone = /^0\d{8,9}$/.test(tok.replace(/-/g,''));
-    const isOrder = !isPhone && /^[A-Za-z0-9\-]{8,25}$/.test(tok) && (IDX.order[tok] || IDX.track[tok] || /[A-Za-z]/.test(tok) || tok.length >= 12);
+    const isOrder = !isPhone && /^[A-Za-z0-9\-]{8,25}$/.test(tok) && (IDX.order[tok] || findTrack(tok) || /[A-Za-z]/.test(tok) || tok.length >= 12);
     if(isOrder){
-      cur = blank(); cur.orderNo = (!IDX.order[tok] && IDX.track[tok]) ? IDX.track[tok].orderNo : tok; cur.raw.push(t);
-      if(!IDX.order[tok] && IDX.track[tok]) cur.desc.push(`（客戶提供託運單號 ${tok}）`);
+      const tk = !IDX.order[tok] && findTrack(tok);
+      cur = blank(); cur.orderNo = tk ? tk.orderNo : tok; cur.raw.push(t);
+      if(tk) cur.desc.push(`（客戶提供託運單號 ${tok}）`);
       recs.push(cur); continue;
     }
     if(!cur){ cur = blank(); recs.push(cur); }
@@ -1478,8 +1629,8 @@ function interpretNotes(notes, order, refYear){
     const nums = s.match(/\d{10}/g) || [];
     for(const num of nums){
       if(order && num === order.tracking) continue;
-      const owner = IDX.track[num];
-      if(owner && (!order || owner.orderNo !== order.orderNo)){ out.warn.push(`手寫單號 ${num} 是主檔訂單 ${owner.orderNo}（${(ORDERS[owner.pid][owner.orderNo]||{}).name||''}）的原託運單號，可能抄錯，未採用`); continue; }
+      const owner = findTrack(num);
+      if(owner && (!order || owner.orderNo !== order.orderNo)){ out.warn.push(`手寫單號 ${num} 是訂單 ${owner.orderNo}（${((ORDERS[owner.pid]||{})[owner.orderNo]||{}).name||''}）的${LEG_NAME[owner.leg]}，可能抄錯，未採用`); continue; }
       (num[0] === '3' ? out.outTrack : out.retTrack).push(num);
     }
     s = s.replace(/\d{10}/g, ' ');
@@ -1501,7 +1652,7 @@ function recToPreview(rec, ctx){
     const t2 = suggestType(desc, desc);
     type = t2 !== '其他' ? t2 : (rec.newAddress || rec.addrGiven) ? '改地址' : rec.newPhone ? '改電話' : '其他';
   }
-  let f = rec.orderNo ? findOrder(rec.orderNo, CUR) : null;
+  let f = rec.orderNo ? findOrder(rec.orderNo, CUR, orderWho(null, {name:rec.reqName, phone:rec.reqPhone})) : null;
   const warns = [], infos = [];
   if(!f && rec.reqPhone){
     const hits = searchOrders(rec.reqPhone.split('/')[0]).filter(h => h.order.phone && rec.reqPhone.split('/').includes(h.order.phone));
@@ -1526,15 +1677,17 @@ function recToPreview(rec, ctx){
   const notes = interpretNotes(rec.notes, o, ctx.refYear);
   warns.push(...notes.warn);
   const orderNo = o ? o.orderNo : rec.orderNo;
-  const existing = DB.cases.filter(c => c.orderNo && c.orderNo === orderNo && !c.cancelled);
+  const S = sameOrderCases(f ? f.pid : CUR, orderNo, orderWho(o, {name:rec.reqName, phone:rec.reqPhone})), existing = S.same;
+  if(S.hint.length) infos.push(hintText(S.hint));
   const sourceKey = `${ctx.source}|${ctx.file||''}|${orderNo}|${rec.typeLabel}|${desc.slice(0,60)}|${newAddress||''}`;
-  const dup = existing.find(c => c.sourceKey === sourceKey);
+  const dup = existing.find(c => c.sourceKey === sourceKey || (c.mergedKeys||[]).includes(sourceKey));
   let action = 'new', mergeId = '';
   if(dup){ action = 'skip'; warns.push('這筆之前已經匯入過（相同內容），預設略過'); }
   else if(existing.length){
     const st = existing.find(c => c.source === 'station' && ['再寄一次','改地址','改電話'].includes(type));
     infos.push(`此訂單已有 ${existing.length} 筆案件：` + existing.map(c => `${c.type}(${caseStatus(c)})`).join('、'));
     if(st){ action = 'merge'; mergeId = st.id; infos.push('與站所異常案件是同一件事 → 預設「併入」'); }
+    else if(S.open.length){ action = 'merge'; mergeId = S.open[S.open.length-1].id; infos.push('已有還沒結案的案件 → 預設「併入」，要分開請在右邊改「新增案件」'); }
     else mergeId = existing[existing.length-1].id;
   }
   return {createPid: o ? '' : defaultDailyPid(), addrForNew: rec.newAddress || rec.addrGiven || '', deliveryNote: rec.deliveryNote || '', chk: action !== 'skip', action, mergeId, pid: f ? f.pid : (CUR || ''), orderNo, order:o, type, typeLabel: rec.typeLabel, resp: suggestResp(type, desc), request: desc, reqName: rec.reqName, reqPhone: rec.reqPhone, newPhone, newAddress, notes, warns, infos, existing, sourceKey, source: ctx.source, file: ctx.file, receivedAt: ctx.date};
@@ -1556,7 +1709,7 @@ function parseTsv(txt){
 const RET_COLS = {
   tracking:/^(條碼|十碼貨號|託運單號碼?|查貨號碼|貨號|配送單號|物流單號)$/, name:/^(收貨人|收件人)(姓名)?$|^姓名$/, phone:/^(收貨人|收件人)?(電話|手機)\d?$/,
   address:/^(收貨人|收件人|收貨|收件)?地址$/, orderNo:/^(商城)?訂單(編號|號碼)$/, cod:/代收/, reason:/退回原因|退件原因|原因|異常/, memo:/^備註/};
-const isOrderLike = v => !!IDX.order[v] || (/^[A-Za-z0-9\-]{8,25}$/.test(v) && !/^0\d{8,11}$/.test(v) && !IDX.track[v]);
+const isOrderLike = v => !!IDX.order[v] || (/^[A-Za-z0-9\-]{8,25}$/.test(v) && !/^0\d{8,11}$/.test(v) && !findTrack(v));
 /** 有 Tab 的表格 → [{orderNo,tracking,name,phone,address,contents,seq,cod,reason}]；不是表格回傳 null */
 function parseReturnTable(txt){
   if(!/\t/.test(txt)) return null;
@@ -1577,8 +1730,8 @@ function parseReturnTable(txt){
         if(!v) continue;
         const d = v.replace(/[\s-]/g,'');
         if(!x.address && /(市|縣).{0,12}(區|鄉|鎮|市|路|街)/.test(v)) x.address = v;
-        else if(!x.phone && /^(09\d{8}|0[2-8]\d{7,8})$/.test(d) && !IDX.track[d]) x.phone = d;
-        else if(!x.tracking && (IDX.track[v] || /^\d{10,12}$/.test(v)) && !IDX.order[v]) x.tracking = v;
+        else if(!x.phone && /^(09\d{8}|0[2-8]\d{7,8})$/.test(d) && !findTrack(d)) x.phone = d;
+        else if(!x.tracking && (findTrack(v) || /^\d{10,12}$/.test(cleanNo(v))) && !IDX.order[v]) x.tracking = cleanNo(v);
         else if(!x.name && /^[\u4e00-\u9fff·．]{2,6}$|^[A-Za-z][A-Za-z .]{1,30}$/.test(v)) x.name = v;
         else if(!/^\d{1,5}$/.test(v)) memo.push(v);
       }
@@ -1596,8 +1749,10 @@ function retToPreview(x, date){
   const warns = [], infos = [];
   // 重寄過的包裹再被退回：條碼是案件裡「寄出」的單號
   const tc = x.tracking && DB.cases.find(c => !c.cancelled && (c.tasks||[]).some(t => KINDS[t.kind].out && t.tracking === x.tracking));
-  let f = x.orderNo ? findOrder(x.orderNo, CUR) : null;
-  if(!f && !x.orderNo && x.tracking && IDX.track[x.tracking]) f = findOrder(IDX.track[x.tracking].orderNo, IDX.track[x.tracking].pid);
+  const tk = x.tracking && findTrack(x.tracking);
+  let f = x.orderNo ? findOrder(x.orderNo, CUR, orderWho(null, x)) : null;
+  if(!f && !x.orderNo && tk) f = findOrder(tk.orderNo, tk.pid);
+  if(tk && ['ret','back'].includes(tk.leg)) warns.push(`${x.tracking} 是${LEG_NAME[tk.leg]}，不是寄不到退回的包裹：請到「待出貨 → 收回追蹤」按「今天已回」，這裡建議略過`);
   if(!f && !x.orderNo && tc) f = findOrder(tc.orderNo, tc.pid);
   if(!f && !x.orderNo && x.phone){
     const hits = searchOrders(x.phone).filter(h => h.order.phone === x.phone);
@@ -1610,15 +1765,18 @@ function retToPreview(x, date){
   if(!x.orderNo && !o) infos.push('表格裡沒看到訂單編號，會自動編一個');
   if(o && x.name && normName(x.name) !== normName(o.name)) warns.push(`姓名不同：表格寫「${x.name}」，主檔收件人「${o.name}」`);
   if(o && x.tracking && o.tracking && o.tracking !== x.tracking && !tc) infos.push(`退回的託運單 ${x.tracking} 和主檔的 ${o.tracking} 不同，會記在案件裡`);
-  const existing = orderNo ? DB.cases.filter(c => c.orderNo === orderNo && !c.cancelled) : [];
+  const S = sameOrderCases(f ? f.pid : CUR, orderNo, orderWho(o, x)), existing = S.same;
+  if(S.hint.length) infos.push(hintText(S.hint));
   const live = tc && tc.tasks.some(t => KINDS[t.kind].out && t.tracking === x.tracking && t.state !== '退回');
   const dup = !live && x.tracking && existing.find(c => c.returnedToWh && ((c.retParcels||[]).includes(x.tracking) || (o && o.tracking === x.tracking)));
   let action = 'new', mergeId = existing.length ? existing[existing.length-1].id : '';
-  if(dup){ action = 'skip'; infos.push(`這件退回已經登記過（${md(dup.returnedToWh)} 退回倉），預設略過`); }
+  if(tk && ['ret','back'].includes(tk.leg)) action = 'skip';
+  else if(dup){ action = 'skip'; infos.push(`這件退回已經登記過（${md(dup.returnedToWh)} 退回倉），預設略過`); }
   else if(tc && existing.includes(tc)){ action = 'merge'; mergeId = tc.id; infos.push('這是重寄出去又被退回的包裹 → 併入原案件'); }
   else {
     const e = existing.find(c => isOpen(c) && !c.returnedToWh && (lastCall(c) || ['配送異常','改地址','改電話'].includes(c.type)));
     if(e){ action = 'merge'; mergeId = e.id; infos.push(`已有「${e.type}」案件還沒處理完 → 併入，記錄包裹退回`); }
+    else if(S.open.length){ const m = S.open[S.open.length-1]; action = 'merge'; mergeId = m.id; infos.push(`已有「${m.type}」案件還沒結案 → 預設「併入」，記錄包裹退回`); }
     else if(existing.length) infos.push(`此訂單已有 ${existing.length} 筆案件：` + existing.map(c => `${c.type}(${caseStatus(c)})`).join('、'));
   }
   const cur = projOf(CUR), only = DB.projects.length === 1 ? DB.projects[0].id : '';
@@ -1676,8 +1834,13 @@ function markPreviewDupes(){
   const cnt = {};
   PREVIEW.forEach(p => { if(p.orderNo) cnt[p.orderNo] = (cnt[p.orderNo]||0) + 1; });
   PREVIEW.forEach(p => { p.dupInBatch = p.orderNo && cnt[p.orderNo] > 1 ? cnt[p.orderNo] : 0; });
+  // 同一次匯入裡同一張單出現兩次：第二筆起併到第一筆，不要一次建出兩個案件
+  PREVIEW.forEach((p, i) => { if(!p.dupInBatch || p.action !== 'new' || p.touched) return;
+    const a = PREVIEW.slice(0, i).find(x => x.orderNo === p.orderNo && x.pid === p.pid && x.action === 'new'); if(a){ p.batchOf = a; p.action = 'merge'; p.mergeId = 'batch'; } });
 }
 function clearPreview(){ PREVIEW = []; $('previewCard').style.display = 'none'; }
+/* 預覽的「已補寄」紅字；現在登記退回的就是補寄那件，就不用擋 */
+function previewStop(p){ const L = reshipStop(p.pid, p.orderNo, orderWho(p.order, {name:p.reqName, phone:p.reqPhone})); return L && p.ret && L[L.length-1].no === cleanNo(p.ret.tracking) ? null : L; }
 function renderPreview(){
   $('previewCard').style.display = 'block';
   const ok = PREVIEW.filter(p=>p.order).length;
@@ -1701,17 +1864,18 @@ function renderPreview(){
       <td><input type="date" value="${esc(p.receivedAt)}" style="width:128px" onchange="PREVIEW[${i}].receivedAt=this.value"></td>
       <td><b>${esc(p.orderNo||'—')}</b>${o?`<div class="mute">${esc(projName(p.pid))}｜單序 ${esc(o.seq)}｜${esc(o.name)} ${esc(o.phone)}</div><div class="mute">原單 ${esc(o.tracking)}｜${esc(o.address)}</div>`:''}
         ${!o ? `<div class="infoline" style="margin:3px 0">➕ ${p.ret?'建立訂單到':'建立為零星訂單到'} <select onchange="PREVIEW[${i}].createPid=this.value${p.ret?';renderPreview()':''}"><option value="">${p.ret?'（請選擇專案）':'（不建立，只記案件）'}</option>${DB.projects.map(pp=>`<option value="${pp.id}" ${pp.id===p.createPid?'selected':''}>${esc(pp.name)}${pp.kind==='daily'?'（日常）':''}</option>`).join('')}</select><div class="mute">${esc(p.reqName||'')} ${esc(p.reqPhone||'')} ${esc(p.addrForNew||'')}</div></div>` : ''}
+        ${p.action==='skip'?'':stopHtml(previewStop(p))}
         ${p.warns.filter(w => !(w === '出貨主檔找不到此訂單' && p.createPid)).map(w=>`<div class="warnline">⚠ ${esc(w)}</div>`).join('')}${p.infos.map(w=>`<div class="infoline">ℹ ${esc(w)}</div>`).join('')}${p.dupInBatch?`<div class="infoline">ℹ 這次匯入內同訂單出現 ${p.dupInBatch} 次</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].type=this.value;PREVIEW[${i}].resp=suggestResp(this.value,PREVIEW[${i}].request);renderPreview()">${TYPES.map(t=>`<option ${t===p.type?'selected':''}>${t}</option>`).join('')}</select><div class="mute">${esc(p.typeLabel)}</div></td>
       <td><div class="req">${esc(p.request)}</div></td>
       <td>${p.newAddress?`<div>➜ ${esc(p.newAddress)}</div>`:''}${p.newPhone?`<div>☎ ${esc(p.newPhone)}</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].resp=this.value">${RESPS.map(t=>`<option ${t===p.resp?'selected':''}>${t}</option>`).join('')}</select></td>
       <td>${p.ret?`<label><input type="checkbox" ${p.back?'checked':''} onchange="PREVIEW[${i}].back=this.checked"> 📦 包裹已退回倉庫</label><div class="mute">${esc(p.ret.contents)}</div>`:''}${taskKindsFor(p.type, p.request, p.orderNo).map(k=>`<span class="tag tk">${k}</span>`).join('') || '<span class="mute">—</span>'}${['改地址','改電話'].includes(p.type) && packageInWarehouse(p.orderNo) ? '<div class="infoline">包裹已退回倉 → 用新資料再寄出</div>' : ''}${nt.length?`<div class="mute" style="margin-top:3px">📝 ${esc(nt.join('｜'))}</div>`:''}</td>
-      <td><select onchange="PREVIEW[${i}].action=this.value;PREVIEW[${i}].chk=this.value!=='skip';renderPreview()">
+      <td><select onchange="PREVIEW[${i}].touched=true;PREVIEW[${i}].action=this.value;PREVIEW[${i}].chk=this.value!=='skip';renderPreview()">
         <option value="new" ${p.action==='new'?'selected':''}>新增案件</option>
-        ${p.existing.length?`<option value="merge" ${p.action==='merge'?'selected':''}>併入既有案件</option>`:''}
+        ${p.existing.length||p.batchOf?`<option value="merge" ${p.action==='merge'?'selected':''}>併入既有案件</option>`:''}
         <option value="skip" ${p.action==='skip'?'selected':''}>略過</option></select>
-        ${p.action==='merge'?`<select style="margin-top:4px;max-width:180px" onchange="PREVIEW[${i}].mergeId=this.value">${p.existing.map(c=>`<option value="${c.id}" ${c.id===p.mergeId?'selected':''}>${esc(c.type)} ${md(c.receivedAt)} ${caseStatus(c)}</option>`).join('')}</select>`:''}
+        ${p.action==='merge'?`<select style="margin-top:4px;max-width:180px" onchange="PREVIEW[${i}].mergeId=this.value">${p.batchOf?`<option value="batch" ${p.mergeId==='batch'?'selected':''}>這次匯入的第 ${PREVIEW.indexOf(p.batchOf)+1} 筆</option>`:''}${p.existing.map(c=>`<option value="${c.id}" ${c.id===p.mergeId?'selected':''}>${esc(c.type)} ${md(c.receivedAt)} ${caseStatus(c)}</option>`).join('')}</select>`:''}
       </td></tr>`;
   });
   $('pvTbl').innerHTML = h;
@@ -1750,20 +1914,17 @@ function commitPreview(){
   const noPid = list.filter(p => p.ret && !p.order && p.action === 'new' && !p.createPid);
   if(noPid.length) return alert(`${noPid.length} 筆在主檔找不到，請先在表格上方選「要放到哪個專案」：\n` + noPid.map(p => `${p.orderNo||'（無單號）'} ${p.reqName}`).join('\n'));
   if(list.some(p => p.ret && !p.receivedAt)) return alert('有包裹沒填退回日，請先填好。');
-  let nNew = 0, nMerge = 0;
+  let nNew = 0, nMerge = 0; const notAdded = [];
+  list.sort((a, b) => !!a.batchOf - !!b.batchOf);
   for(const p of list){
-    if(p.action === 'merge' && p.mergeId){
-      const c = getCase(p.mergeId); if(!c) continue;
+    const into = p.action === 'merge' && (p.mergeId === 'batch' ? getCase(p.batchOf.caseId) : getCase(p.mergeId));   // 第一筆沒勾就自己開新案件
+    if(p.action === 'merge' && p.mergeId && (into || p.mergeId !== 'batch')){
+      const c = into; if(!c) continue; p.caseId = c.id;
       c.notes = [c.notes, `[${md(p.receivedAt)} ${p.typeLabel||p.type}] ${p.request}`].filter(Boolean).join('\n');
       if(p.newAddress) updCaseSilent(c, 'newAddress', p.newAddress);
       if(p.newPhone) updCaseSilent(c, 'newPhone', p.newPhone);
-      const inWh = !!c.returnedToWh || packageInWarehouse(c.orderNo);
-      for(let k of defaultTaskKinds(p.type, p.request)){
-        if(k === '通知站所' && inWh && !c.tasks.some(t => KINDS[t.kind].out)) k = '寄出'; // 包裹在倉庫 → 用新資料再寄
-        if(k === '通知站所' && c.tasks.some(t => KINDS[t.kind].out)) continue; // 已重寄，新地址/電話隨重寄出貨，不用再通知站所
-        if(!c.tasks.some(t => t.kind === k || (KINDS[k].out && KINDS[t.kind].out))) c.tasks.push(newTask(c, k));
-      }
       if(p.ret && p.back){ applyReturn(c, p); if(c.newAddress || c.newPhone) ensureReship(c, true, '已有新地址/電話，包裹退回倉'); }
+      { const m = mergeTasks(c, p.type, p.request); if(m) notAdded.push(`${c.orderNo}：${m}`); }
       applyNotesToCase(c, p.notes);
       if(p.deliveryNote) c.tasks.forEach(t => { if(KINDS[t.kind].out && ['待安排','已建單'].includes(t.state) && !t.remark) t.remark = p.deliveryNote; });
       c.sourceKey = c.sourceKey ? c.sourceKey : p.sourceKey;
@@ -1785,10 +1946,11 @@ function commitPreview(){
       if(p.ret && p.order && !p.order.tracking && p.ret.tracking){ p.order.tracking = p.ret.tracking; rebuildIndex(); saveOrders(p.pid); }
       applyNotesToCase(c, p.notes);
       if(p.deliveryNote) c.tasks.forEach(t => { if(KINDS[t.kind].out && !t.remark) t.remark = p.deliveryNote; });
-      DB.cases.push(c); nNew++;
+      DB.cases.push(c); p.caseId = c.id; if(p.batchOf && !p.batchOf.caseId) p.batchOf.caseId = c.id; nNew++;
     }
   }
   saveMain(); clearPreview(); $('pasteTxt').value = '';
+  if(notAdded.length) alert(`有 ${notAdded.length} 筆已經補寄過，沒有再加寄出任務：\n\n${notAdded.slice(0,15).join('\n')}`);
   toast(`已建立 ${nNew} 筆${nMerge?`、併入 ${nMerge} 筆`:''}`);
   F.kpi = 'all'; gotoTab('cases');
 }
@@ -1832,7 +1994,7 @@ function parseShipmentAoa(aoa){
     const orderNo = cellStr(g('order'));
     if(!orderNo) continue;
     const stDateRaw = g('stDate');
-    rows.push({orderNo, seq:cellStr(g('seq')), name:cellStr(g('name')), phone:normPhone(g('phone')), phone2:normPhone(g('phone2')), address:cellStr(g('address')), tracking:cellStr(g('tracking')),
+    rows.push({orderNo, seq:cellStr(g('seq')), name:cellStr(g('name')), phone:normPhone(g('phone')), phone2:normPhone(g('phone2')), address:cellStr(g('address')), tracking:cleanNo(cellStr(g('tracking'))),
       contents:cellStr(g('contents')), createdAt:normDT(g('created')), sender:cellStr(g('sender')), pieces:cellStr(g('pieces')), cod:cellStr(g('cod')), assignDate:cellStr(g('assign')), shipType:cellStr(g('type')),
       station:{report:cellStr(g('stReport')), date: stDateRaw instanceof Date ? `${stDateRaw.getMonth()+1}/${stDateRaw.getDate()}` : cellStr(stDateRaw), dateIso: stDateRaw instanceof Date ? fmtDT(stDateRaw).slice(0,10) : '', result:cellStr(g('stResult'))}});
   }
@@ -1842,7 +2004,7 @@ async function importMaster(files){
   const pid = $('impProj').value;
   if(!pid) return toast('請先建立專案');
   const mkStation = $('impStation').checked;
-  const out = []; let nNew=0, nUpd=0, nSt=0, nStUpd=0; const diffs = [], reship = [];
+  const out = []; let nNew=0, nUpd=0, nSt=0, nStUpd=0, nStMerge=0; const diffs = [], reship = [];
   ORDERS[pid] = ORDERS[pid] || {};
   const P = DB.projects.find(p=>p.id===pid);
   for(const file of files){
@@ -1858,7 +2020,7 @@ async function importMaster(files){
         const ex = ORDERS[pid][r.orderNo];
         if(ex){
           // 託運單號不同 = 同訂單的另一筆出貨（補寄/重寄），不覆蓋原始出貨資料，只記錄
-          if(r.tracking && ex.tracking && r.tracking !== ex.tracking){
+          if(r.tracking && ex.tracking && r.tracking !== cleanNo(ex.tracking)){
             const hist = (ex.history || []).slice();
             if(!hist.some(h => h.field === '另一筆託運單' && h.new === r.tracking)){
               hist.push({t:r.createdAt || nowIso(), field:'另一筆託運單', old:'', new:r.tracking, file:file.name, info:`${r.createdAt} ${r.name} ${r.address}`});
@@ -1877,7 +2039,7 @@ async function importMaster(files){
         if(!P.sender && r.sender) P.sender = r.sender;
         if(mkStation && (r.station.report || r.station.result)){
           const res = upsertStationCase(pid, ORDERS[pid][r.orderNo]);
-          if(res === 'new') nSt++; else if(res === 'upd') nStUpd++;
+          if(res === 'new') nSt++; else if(res === 'upd') nStUpd++; else if(res === 'merge') nStMerge++;
         }
       }
       nNew += a; nUpd += u;
@@ -1892,7 +2054,7 @@ async function importMaster(files){
   P.orderCount = Object.keys(ORDERS[pid]).length;
   saveMain();
   out.push(`\n合計：新增 ${nNew}、更新 ${nUpd}；專案現有 ${P.orderCount} 筆訂單`);
-  if(mkStation) out.push(`站所回報：新建配送異常案件 ${nSt} 筆、更新 ${nStUpd} 筆`);
+  if(mkStation) out.push(`站所回報：新建配送異常案件 ${nSt} 筆、併入還沒結案的案件 ${nStMerge} 筆、更新 ${nStUpd} 筆`);
   if(relinked) out.push(`先前找不到主檔的案件已重新對上 ${relinked} 筆`);
   if(diffs.length) out.push(`\n⚠ ${diffs.length} 筆收件資訊與既有資料不同，已以「這次匯入的檔案」為準（舊值保留在訂單歷程）：\n` + diffs.slice(0,30).join('\n') + (diffs.length>30?`\n…其餘 ${diffs.length-30} 筆`:''));
   if(reship.length) out.push(`\nℹ ${reship.length} 筆是同訂單的另一筆託運單（補寄/重寄），未覆蓋原始出貨，已記入訂單歷程；要回填到案件請用「待出貨 → 回填託運單號」：\n` + reship.join('\n'));
@@ -1909,6 +2071,14 @@ function upsertStationCase(pid, o){
     if(ex.stationResult !== s.result){ addLog(ex, `欄2更新：${s.result}`); ex.stationResult = s.result; applyStationResult(ex, s, true); }
     return 'upd';
   }
+  // 已有還沒結案的案件（含其他專案）：併進去，不另開配送異常。c.stIn 記住併過的內容，同一份檔再匯入不會重複記
+  const key = `station|${pid}|${o.orderNo}`, had = DB.cases.find(c => !c.cancelled && c.stIn && c.stIn.key === key), m = had || sameOrderCases(pid, o.orderNo, orderWho(o)).open.pop();
+  if(m){
+    if(had && had.stIn.text === text && had.stIn.result === s.result) return 'same';
+    m.stIn = {key, text, result:s.result}; m.notes = [m.notes, `[站所回報] ${[text, s.result].filter(Boolean).join('｜')}`].filter(Boolean).join('\n');
+    addLog(m, `${had ? '站所回報更新' : '併入站所回報'}：${[text, s.result].filter(Boolean).join('｜')}`); applyStationResult(m, s, true, true);
+    return had ? 'upd' : 'merge';
+  }
   const first = (s.report||'').split(/\n/)[0].slice(0,20) || '站所回報';
   const recv = s.dateIso || (o.createdAt||'').slice(0,10) || today();
   const c = makeCase({pid, orderNo:o.orderNo, type:'配送異常', typeLabel:first, resp:suggestResp('配送異常', s.report), receivedAt:recv, request:text, stationResult:s.result, notes:s.result, source:'station', sourceKey:`station|${pid}|${o.orderNo}`, tasks:[]});
@@ -1917,14 +2087,14 @@ function upsertStationCase(pid, o){
   return 'new';
 }
 /** 解讀「站所回報 / 欄2」文字 → 任務 */
-function applyStationResult(c, s, isUpdate){
+function applyStationResult(c, s, isUpdate, merged){   // merged：併在別種案件裡，「已送達」不能把整個案件結掉
   const all = `${s.report||''}\n${s.result||''}`;
   const y = +(c.receivedAt||today()).slice(0,4);
   const re = /(?:(\d{1,2})\s*\/\s*(\d{1,2})\s*)?(?:再次|重新)?寄出\s*[-－:：]?\s*(\d{10})/g;
   let m;
   while((m = re.exec(all))){
     const num = m[3];
-    if(c.tasks.some(t => t.tracking === num)) continue;
+    if(DB.cases.some(x => x.orderNo === c.orderNo && (x.pid === c.pid || x === c) && (x.tasks||[]).some(t => cleanNo(t.tracking) === num)) || c.tasks.some(t => cleanNo(t.tracking) === num)) continue;
     const t = newTask(c, '寄出'); t.fromStation = true; t.tracking = num; t.state = '已寄出'; t.date = m[1] ? mdToDate(+m[1], +m[2], y) : today();
     c.tasks.push(t);
   }
@@ -1938,7 +2108,7 @@ function applyStationResult(c, s, isUpdate){
     t.date = dm ? mdToDate(+dm[1], +dm[2], y) : (c.receivedAt || today());
     c.tasks.push(t);
   }
-  if(/已送達/.test(s.result||'') && !c.tasks.some(t=>KINDS[t.kind].out && !taskDone(t))){
+  if(!merged && /已送達/.test(s.result||'') && !c.tasks.some(t=>KINDS[t.kind].out && !taskDone(t))){
     if(!c.closed){ c.closed = true; addLog(c, '欄2 已送達 → 自動結案'); }
   }
 }
@@ -2250,12 +2420,13 @@ function timelineHtml(pid, orderNo){
 /* ================= 訂單查詢 ================= */
 function searchOrders(q){
   q = q.trim().toLowerCase(); if(!q) return [];
-  const hits = [];
+  const hits = [], tk = findTrack(q), to = tk && ORDERS[tk.pid] && ORDERS[tk.pid][tk.orderNo];
+  if(to) hits.push({pid:tk.pid, order:to, via:tk});   // 任何一種單號（橫線、空白都可以），不受目前選的專案限制
   for(const pid in ORDERS){
     if(!inScope(pid)) continue;
     for(const no in ORDERS[pid]){
       const o = ORDERS[pid][no];
-      if(no.toLowerCase().includes(q) || (o.name||'').toLowerCase().includes(q) || (o.phone||'').includes(q) || (o.tracking||'')===q || String(o.seq)===q) hits.push({pid, order:o});
+      if(no.toLowerCase().includes(q) || (o.name||'').toLowerCase().includes(q) || (o.phone||'').includes(q) || String(o.seq)===q) if(o !== to) hits.push({pid, order:o});
       if(hits.length > 200) return hits;
     }
   }
@@ -2266,12 +2437,13 @@ function searchOrders(q){
 function doLookup(){
   const q = $('lkQ').value; const hits = searchOrders(q);
   if(!hits.length){ $('lkOut').innerHTML = `<div class="card empty">找不到</div>`; return; }
-  $('lkOut').innerHTML = hits.slice(0,100).map(({pid, order:o}) => {
-    const cs = DB.cases.filter(c=>c.orderNo===o.orderNo);
+  $('lkOut').innerHTML = hits.slice(0,100).map(({pid, order:o, via}) => {
+    const cs = sameOrderCases(pid, o.orderNo, orderWho(o)).same.concat(DB.cases.filter(c => c.cancelled && c.orderNo === o.orderNo && c.pid === pid));
     return `<div class="card"><div class="row"><b>${esc(o.orderNo)}</b><span class="mute">${esc(projName(pid))}｜單序 ${esc(o.seq)}｜建單 ${esc(o.createdAt)}</span><span style="flex:1"></span>
       <button class="b s" onclick="$('manOrder').value='${esc(o.orderNo)}';gotoTab('add');$('manOrder').focus()">＋ 新增案件</button></div>
       ${(() => { const cr = currentRecipient(pid, o.orderNo); return cr.changed ? `<div><b>目前收件資訊</b>　${esc(o.name)}　${esc(cr.phone)}${cr.pSrc!=='主檔'?` <span class="mute">(${esc(cr.pSrc)})</span>`:''}　${esc(cr.address)}${cr.aSrc!=='主檔'?` <span class="mute">(${esc(cr.aSrc)})</span>`:''}</div><div class="mute">主檔：${esc(o.phone)}　${esc(o.address)}</div>` : `<div>${esc(o.name)}　${esc(o.phone)}　${esc(o.address)}</div>`; })()}
       <div class="mute">原託運單 ${esc(o.tracking)}｜${esc(o.contents)}</div>
+      ${via && via.leg !== 'orig' ? `<div class="infoline">🔎 ${esc(cleanNo(q))} 是這張訂單的<b>${LEG_NAME[via.leg]}</b></div>` : ''}${stopHtml(reshipStop(pid, o.orderNo, orderWho(o)))}
       ${o.station&&(o.station.report||o.station.result)?`<div class="infoline">站所回報：${esc(o.station.report)} ${esc(o.station.date)} ${esc(o.station.result)}</div>`:''}
       ${cs.length?`<table class="t" style="margin-top:8px">${cs.map(c=>`<tr class="click" onclick="openCase('${c.id}')"><td>${md(c.receivedAt)}</td><td><span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span></td><td>${esc((c.request||'').slice(0,60))}</td><td>${esc(caseProgress(c).join('，'))}</td><td><span class="rs rs-${esc(c.resp)}">${esc(c.resp)}</span></td><td><span class="tag st-${caseStatus(c)}">${caseStatus(c)}</span></td></tr>`).join('')}</table>`:'<div class="mute" style="margin-top:6px">沒有案件</div>'}
       <details style="margin-top:8px" ${hits.length===1?'open':''}><summary style="cursor:pointer;font-size:13px">📜 完整修改歷程（${orderTimeline(pid, o.orderNo).length} 筆）</summary>${timelineHtml(pid, o.orderNo)}</details>
@@ -2348,7 +2520,7 @@ function renderShip(){
     const k = c.id + '|' + t.id;
     return `<tr><td><input type="checkbox" ${SHIPSEL.has(k)?'checked':''} onchange="this.checked?SHIPSEL.add('${k}'):SHIPSEL.delete('${k}')"></td>
       <td><span class="tag tk">${esc(t.kind)}</span></td><td><span class="tag ${t.state==='已建單'?'st-處理中':'st-待處理'}">${esc(t.state)}</span></td>
-      <td>${esc(o.seq||'')}</td><td>${esc(c.orderNo)}</td><td>${esc(t.name)}</td><td>${esc(t.phone)}</td><td>${esc(t.address)}${c.newAddress?' <span class="tag st-處理中">新</span>':''}</td>
+      <td>${esc(o.seq||'')}</td><td>${esc(c.orderNo)}${KINDS[t.kind].out ? stopHtml(caseStop(c, t.id)) : ''}${t.reshipOk ? `<div class="infoline">已確認再寄：${esc(t.reshipOk.why)}</div>` : ''}</td><td>${esc(t.name)}</td><td>${esc(t.phone)}</td><td>${esc(t.address)}${c.newAddress?' <span class="tag st-處理中">新</span>':''}</td>
       <td>${esc(t.contents)||'<span class="warnline">未填</span>'}</td><td>${esc(t.remark)}</td><td>${t.items?esc(t.items).replace(/\n/g,'<br>'):'<span class="mute">—</span>'}</td>
       <td><a href="#" onclick="openCase('${c.id}');return false"><span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span></a></td></tr>`;
   }).join('');
@@ -2364,9 +2536,10 @@ function writeXlsx(aoa, fname, sheet='Sheet1', colWidths){
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, sheet);
   XLSX.writeFile(wb, fname);
 }
-function exportHct(){
-  const rows = selectedShip();
+async function exportHct(){
+  let rows = selectedShip();
   if(!rows.length) return toast('請先勾選要匯出的任務');
+  rows = await guardShip(rows); if(!rows) return; if(!rows.length) return toast('沒有要匯出的任務');
   const noAddr = rows.filter(({t}) => !t.address || !t.phone || !t.name);
   if(noAddr.length && !confirm(`${noAddr.length} 筆缺 收件人/電話/地址：\n${noAddr.map(r=>r.c.orderNo).join('\n')}\n\n仍要匯出？`)) return;
   const noContent = rows.filter(({t}) => !t.contents);
@@ -2421,9 +2594,10 @@ function buildSGOutRows(rows){
   }
   return {out, miss};
 }
-function exportSG(){
-  const rows = selectedShip().filter(({t}) => KINDS[t.kind].out);
+async function exportSG(){
+  let rows = selectedShip().filter(({t}) => KINDS[t.kind].out);
   if(!rows.length) return toast('請勾選「寄出 / 來回件」任務');
+  rows = await guardShip(rows); if(!rows) return; if(!rows.length) return toast('沒有要匯出的任務');
   const {out, miss} = buildSGOutRows(rows);
   if(miss.length && !confirm(`${miss.length} 筆沒有填 SG 商品，將略過：\n${miss.join('\n')}\n\n繼續？`)) return;
   if(out.length < 2) return toast('沒有可匯出的商品列');
@@ -2441,7 +2615,7 @@ function parseItems(s){
 }
 async function backfillTracking(files){
   const out = []; let filled = 0;
-  const used = new Set(); DB.cases.forEach(c => (c.tasks||[]).forEach(t => { if(t.tracking) used.add(t.tracking); if(t.retTracking) used.add(t.retTracking); }));
+  const used = new Set(); DB.cases.forEach(c => (c.tasks||[]).forEach(t => { if(t.tracking) used.add(cleanNo(t.tracking)); if(t.retTracking) used.add(cleanNo(t.retTracking)); }));
   const unmatched = [];
   for(const file of files){
     const tables = await readTable(file);
@@ -2451,7 +2625,7 @@ async function backfillTracking(files){
       for(const r of rows){
         if(!r.tracking || used.has(r.tracking)) continue;
         const fo = findOrder(r.orderNo);
-        if(fo && fo.order.tracking === r.tracking){ skipOrig++; continue; }
+        if(fo && cleanNo(fo.order.tracking) === r.tracking){ skipOrig++; continue; }
         // 單號開頭判斷去/回：3 開頭 = 寄出（去程），其他（例 2307…）= 回收（回程）
         const isRet = r.tracking[0] !== '3';
         const cands = [];
