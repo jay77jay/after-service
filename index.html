@@ -360,6 +360,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
       <button class="b p" onclick="createProject()">建立</button>
     </div>
     <div class="mute" style="margin-bottom:8px">「日常」不需要匯入出貨檔：零星的退換貨在「新增案件」貼上或手填收件資料就能建立。上方選單可選「全部日常」一次看所有廠商，再用「廠商」勾選篩選。</div>
+    <div id="oldBox"></div>
     <table class="t" id="projTbl"></table>
   </div>
   <div class="card">
@@ -404,7 +405,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-30-002';
+const VERSION = 'v2026-12-30-003';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -2133,7 +2134,7 @@ async function importMaster(files){
   // 主檔匯入後，把之前找不到訂單的案件重新比對
   let relinked = 0;
   DB.cases.forEach(c => { if(!caseOrder(c) && c.orderNo){ const f = findOrder(c.orderNo); if(f){ c.pid = f.pid; c.warnings = (c.warnings||[]).filter(w=>!/找不到/.test(w)); relinked++; } } });
-  P.orderCount = Object.keys(ORDERS[pid]).length;
+  P.orderCount = Object.keys(ORDERS[pid]).length; P.ordAt = nowIso();
   saveMain();
   out.push(`\n合計：新增 ${nNew}、更新 ${nUpd}；專案現有 ${P.orderCount} 筆訂單`);
   if(mkStation) out.push(`站所回報：新建配送異常案件 ${nSt} 筆、併入還沒結案的案件 ${nStMerge} 筆、更新 ${nStUpd} 筆`);
@@ -2207,7 +2208,29 @@ function createProject(){
   $('newProjName').value = ''; saveMain(); CUR = p.id; try{ localStorage.setItem('as_cur', p.id); }catch(e){}
   $('newProjClient').value = ''; renderAll(); toast(kind === 'daily' ? '已建立日常分類，可直接到「新增案件」建立零星案件' : '已建立，下一步：匯入出貨主檔');
 }
+/* ===== 清理舊訂單（v2026-12-30）：超過 90 天沒更新、沒有未結案案件才提醒；只清沒有案件的訂單，有案件的訂單和案件都保留。不會自動刪 ===== */
+const OLD_DAYS = 90, dayOf = v => String(v||'').replace(/\//g,'-').slice(0, 10);
+function oldOrders(){
+  const cut = addDays(today(), -OLD_DAYS), has = new Set(DB.cases.map(c => c.pid + '|' + c.orderNo)), out = [];
+  for(const p of DB.projects){ const cs = DB.cases.filter(c => c.pid === p.id), O = Object.values(ORDERS[p.id]||{}).filter(o => !has.has(p.id + '|' + o.orderNo)); let nos;
+    if(p.kind === 'daily') nos = O.filter(o => !o.manual && dayOf(o.obAt || o.createdAt) && dayOf(o.obAt || o.createdAt) < cut);   // 日常分類一直都在用：看每張單的日期
+    else { const last = [p.ordAt, p.createdAt, ...cs.map(c => c.updatedAt)].map(dayOf).sort().pop(); nos = last && last < cut && !cs.some(isOpen) ? O : []; }
+    if(nos.length) out.push({p, nos:nos.map(o => o.orderNo), keep:Object.keys(ORDERS[p.id]||{}).length - nos.length});
+  }
+  return out;
+}
+function renderOld(){ const L = oldOrders(); $('oldBox').innerHTML = !L.length ? '' : `<div class="hint" style="border-left-color:var(--warn)">🧹 這些訂單超過 ${OLD_DAYS} 天沒更新，可以清掉讓工具跑快一點（<b>有案件的訂單和案件紀錄都會保留</b>）：${L.map(x => `<div class="row" style="margin-top:4px"><b>${esc(x.p.name)}</b> 可清 ${x.nos.length} 筆、保留 ${x.keep} 筆 <button class="b s" onclick="cleanOld('${x.p.id}')">清理…</button></div>`).join('')}</div>`; }
+async function cleanOld(pid){
+  const x = oldOrders().find(x => x.p.id === pid); if(!x) return;
+  const v = await askDialog(`<h3>清理「${esc(x.p.name)}」的舊訂單</h3><div>會刪除 <b>${x.nos.length}</b> 筆沒有案件的訂單，保留 ${x.keep} 筆。案件紀錄不會動。</div>
+    <div class="warnline" style="margin-top:6px">刪除後無法復原，之後這些包裹退回來會刷不到（可以再匯入出貨檔）。建議先下載備份。</div>
+    <div class="foot"><button class="b p" data-v="">先不清</button><button class="b" data-v="bk">💾 先下載備份</button><button class="b d" data-v="ok">刪除 ${x.nos.length} 筆</button></div>`);
+  if(v === 'bk'){ downloadBackup(); return cleanOld(pid); } if(v !== 'ok') return;
+  x.nos.forEach(no => delete ORDERS[pid][no]); x.p.orderCount = Object.keys(ORDERS[pid]).length;
+  await saveOrders(pid); rebuildIndex(); saveMain(); renderAll(); toast(`已清理 ${x.nos.length} 筆舊訂單`);
+}
 function renderProjects(){
+  renderOld();
   if(!DB.projects.length){ $('projTbl').innerHTML = `<tr><td class="empty">尚無專案</td></tr>`; return; }
   $('projTbl').innerHTML = `<tr><th>名稱</th><th>類型</th><th>廠商</th><th>寄件人</th><th>訂單數</th><th>案件（未完成 / 全部）</th><th>SKU 對照</th><th>建立</th><th></th></tr>` + DB.projects.map(p => {
     const cs = DB.cases.filter(c=>c.pid===p.id);
@@ -3002,7 +3025,7 @@ function obCall(it){
   let pid = '';
   if(it.tracking) for(const p in ORDERS){ const o = ORDERS[p][it.orderNo]; if(o && o.tracking === it.tracking){ pid = p; break; } }   // 主檔匯入在別的專案名下
   if(!pid){ const p = obProject(it); pid = p.id; const o = obEnsureOrder(p, it); if(it.tracking && !o.tracking) o.tracking = it.tracking; }
-  let c = DB.cases.filter(c => c.orderNo === it.orderNo && c.pid === pid && c.type === '配送異常' && !c.closed && !c.cancelled).pop(), isNew = !c;
+  let c = DB.cases.filter(c => c.orderNo === it.orderNo && c.pid === pid && c.type === '配送異常' && !c.closed && !c.cancelled).pop() || obOpen(pid, it), isNew = !c;
   if(isNew){ c = makeCase({pid, orderNo:it.orderNo, type:'配送異常', typeLabel:'配送異常', receivedAt:q.date || today(), reqName:it.name||'', reqPhone:it.phone||'', source:'ob', obSeq:it.seq, tasks:[]}); DB.cases.push(c); }
   addCall(c, {...q, tracking:it.tracking || ''}); return isNew ? 'new' : 'upd';
 }
@@ -3014,7 +3037,7 @@ function obPickup(it){
   let [c, t] = find(x => x.rtKey === it.key), isNew = false;
   if(it.off){
     if(!t || taskDone(t)) return 'skip';
-    t.state = '待安排'; t.date = ''; t.callDate = ''; t.tracking = ''; if(it.off === 'drop' && c.rtMade) c.cancelled = true;
+    t.state = '待安排'; t.date = ''; t.callDate = ''; t.tracking = ''; if(it.off === 'drop' && c.rtMade) c.cancelled = true; if(it.off === 'drop' && t.rtAdd) c.tasks = c.tasks.filter(x => x !== t);
     addLog(c, it.off === 'drop' ? '改成其他處理方式，取消收回' : '取消派遣，收回退回待安排'); return 'upd';
   }
   if(!t){
@@ -3023,8 +3046,10 @@ function obPickup(it){
     else {
       let pid = Object.keys(ORDERS).find(p => { const o = ORDERS[p][it.orderNo]; return o && it.orig && o.tracking === it.orig; }) || Object.keys(ORDERS).find(p => ORDERS[p][it.orderNo]) || '';
       if(!pid){ const p = obProject(it); pid = p.id; const o = obEnsureOrder(p, it); if(it.orig && !o.tracking) o.tracking = it.orig; }
-      c = makeCase({pid, orderNo:it.orderNo, type:'收回', typeLabel:'收回', receivedAt:it.date || today(), request:it.reason || '只收回，不寄', reqName:it.name||'', reqPhone:it.phone||'', source:'ob', rtMade:true, tasks:[]});
-      t = newTask(c, '收回'); c.tasks.push(t); DB.cases.push(c); isNew = true;
+      c = obOpen(pid, it);
+      if(c){ t = newTask(c, '收回'); t.rtAdd = true; (c.tasks = c.tasks || []).push(t); addLog(c, `併入收回：${it.reason || '只收回，不寄'}`); }
+      else { c = makeCase({pid, orderNo:it.orderNo, type:'收回', typeLabel:'收回', receivedAt:it.date || today(), request:it.reason || '只收回，不寄', reqName:it.name||'', reqPhone:it.phone||'', source:'ob', rtMade:true, tasks:[]});
+      t = newTask(c, '收回'); c.tasks.push(t); DB.cases.push(c); isNew = true; }
     }
     t.rtKey = it.key;
   }
@@ -3037,16 +3062,49 @@ function obPickup(it){
 }
 /* 出貨中客人改單（order-batcher「客人要改單」，包裹已交物流）：換貨 → 來回件；改收件資料、取消 → 通知站所。cid 相同只收一次 */
 function obChange(it){
-  if(!it.cid || !it.orderNo) return 'miss'; const key = 'chg|' + it.cid; if(DB.cases.some(c => c.sourceKey === key)) return 'same';
+  if(!it.cid || !it.orderNo) return 'miss'; const key = 'chg|' + it.cid; if(DB.cases.some(c => c.sourceKey === key || (c.mergedKeys||[]).includes(key))) return 'same';
   let pid = ''; if(it.tracking) for(const p in ORDERS){ const o = ORDERS[p][it.orderNo]; if(o && o.tracking === it.tracking){ pid = p; break; } }
   if(!pid){ const p = obProject(it); pid = p.id; const o = obEnsureOrder(p, it); if(it.tracking && !o.tracking) o.tracking = it.tracking; }
-  const swap = it.type === '換貨', stop = it.type === '取消', c = makeCase({pid, orderNo:it.orderNo, type:swap ? '換貨' : stop ? '其他' : it.type === '改電話' ? '改電話' : '改地址', typeLabel:stop ? '取消（攔件退回）' : it.type, resp:'消費者', receivedAt:(it.at || today()).slice(0, 10),
+  const swap = it.type === '換貨', stop = it.type === '取消', live = obOpen(pid, it), c = live || makeCase({pid, orderNo:it.orderNo, type:swap ? '換貨' : stop ? '其他' : it.type === '改電話' ? '改電話' : '改地址', typeLabel:stop ? '取消（攔件退回）' : it.type, resp:'消費者', receivedAt:(it.at || today()).slice(0, 10),
     request:[it.request, it.pay ? `運費：${it.pay}` : ''].filter(Boolean).join('｜'), reqName:it.name || '', reqPhone:it.phone || '', newName:it.newName || '', newPhone:it.newPhone ? normPhone(it.newPhone) : '', newAddress:it.newAddress || '', source:'ob', sourceKey:key, obSeq:it.seq, tasks:[]});
+  if(live){ (c.mergedKeys = c.mergedKeys || []).push(key); const q = [it.request, it.pay ? `運費：${it.pay}` : ''].filter(Boolean).join('｜');
+    c.notes = [c.notes, `[${md(it.at || today())} ${stop ? '取消（攔件退回）' : it.type}] ${q}`].filter(Boolean).join('\n'); if(it.newName) c.newName = it.newName; if(it.newPhone) updCaseSilent(c, 'newPhone', normPhone(it.newPhone)); if(it.newAddress) updCaseSilent(c, 'newAddress', it.newAddress);
+    addLog(c, `併入客人改單（${it.type}）：${q}`); }
   const t = newTask(c, swap ? '來回件' : '通知站所');
   Object.assign(t, {name:it.newName || it.name || t.name, phone:normPhone(it.newPhone || it.phone || t.phone), address:it.newAddress || it.address || it.store || t.address}); if(swap){ t.contents = it.out || ''; t.retContents = it.back || ''; } else t.remark = it.request || '';
-  c.tasks.push(t); DB.cases.push(c); return 'new';
+  (c.tasks = c.tasks || []).push(t); if(live) return 'upd'; DB.cases.push(c); return 'new';
 }
+/* 訂單資料（order-batcher 託運單都齊了、人按「傳到換補貨」）：只存訂單，不建案件。it.rows 一次帶整批
+   專案 → 同一個專案；日常 → 廠商的日常分類（同編號不同人改用託運單號當編號，不能蓋掉別人的）。
+   主檔已經匯入過的只補空白欄位；阿空傳過的照新的改，舊值留在歷程 */
+function obOrders(it){
+  if(!Array.isArray(it.rows) || !it.rows.length) return 'miss';
+  let P;
+  if(it.mode === 'daily'){ const cl = it.client || it.obName || '未命名';
+    P = DB.projects.find(p => p.kind === 'daily' && (p.client === cl || p.name === `${cl}-日常`));
+    if(!P){ P = {id:uid(), name:`${cl}-日常`, kind:'daily', client:cl, sender:cl, createdAt:nowIso(), orderCount:0}; DB.projects.push(P); }
+  } else P = obProject(it);
+  const O = ORDERS[P.id] = ORDERS[P.id] || {}, at = nowIso(); let n = 0;
+  for(const r of it.rows){ if(!r.orderNo) continue;
+    const t = cleanNo(r.tracking), v = {name:r.name||'', phone:normPhone(r.phone||''), address:r.address||''};
+    let no = r.orderNo, ex = O[no];
+    if(it.mode === 'daily' && ex && (!t || cleanNo(ex.tracking) !== t) && !sameWho(orderWho(ex), orderWho(v))){ if(!t) continue; no = t; ex = O[no]; }
+    if(!ex){ O[no] = {orderNo:no, seq:String(r.seq ?? ''), ...v, tracking:t, contents:r.contents||'', carrier:r.carrier||'', createdAt:r.at||at, sender:P.sender||P.client||'', fromOB:true, obAt:at, station:{}, history:[]}; if(no !== r.orderNo) O[no].origNo = r.orderNo; n++; continue; }
+    const hist = (ex.history||[]).slice(), old = cleanNo(ex.tracking), own = ex.fromOB && !ex.manual;
+    for(const [f, lab] of [['name','收件人'],['phone','電話'],['address','地址']]){ if(!v[f] || v[f] === ex[f] || (ex[f] && !own)) continue; if(ex[f]) hist.push({t:at, field:lab, old:ex[f], new:v[f], file:'同品項訂單批次整理'}); ex[f] = v[f]; }
+    if(t && t !== old){
+      if(!old || (r.prev && cleanNo(r.prev) === old)) ex.tracking = t;   // 補上單號，或阿空更正單號
+      else if(!hist.some(h => h.field === '另一筆託運單' && cleanNo(h.new) === t) && !DB.cases.some(c => c.orderNo === no && (c.tasks||[]).some(x => cleanNo(x.tracking) === t || cleanNo(x.retTracking) === t))) hist.push({t:at, field:'另一筆託運單', old:'', new:t, file:'同品項訂單批次整理', info:`${v.name} ${v.address}`});
+    }
+    if(!ex.carrier && r.carrier) ex.carrier = r.carrier; if(!ex.seq && r.seq != null) ex.seq = String(r.seq); if(!ex.contents && r.contents) ex.contents = r.contents;
+    ex.history = hist; ex.obAt = at; n++;
+  }
+  P.ordAt = at; it.done = n; return 'ord';
+}
+/** 阿空送來的客人改單、來電、收回：同一張單有還沒結案的案件就記在那一筆 */
+const obOpen = (pid, it) => { const o = (ORDERS[pid]||{})[it.orderNo]; return sameOrderCases(pid, it.orderNo, orderWho(o, {name:it.name, phone:it.phone})).open.pop(); };
 function obApply(it){
+  if(it.kind === 'orders') return obOrders(it);
   if(it.kind === 'change') return obChange(it);
   if(it.kind === 'call') return obCall(it);
   if(it.kind === 'pickup') return obPickup(it);
@@ -3096,18 +3154,18 @@ async function pullOnce(){
       mergeMain(got.get('main'));
       for(const pid in ORDERS) if(!DB.projects.some(p => p.id === pid)){ delete ORDERS[pid]; delete BASE.orders[pid]; }
       DB.projects.forEach(p => mergeOrders(p.id, got.get('orders:' + p.id)));
-      const keys = [...got.keys()].filter(k => typeof k === 'string' && /^(inbox|call|pick|chg):/.test(k)).sort((a, b) => a.replace(/^\w+:/, '').localeCompare(b.replace(/^\w+:/, ''))), n = {new:0, upd:0, miss:0};
+      const keys = [...got.keys()].filter(k => typeof k === 'string' && /^(inbox|call|pick|chg|ord):/.test(k)).sort((a, b) => a.replace(/^\w+:/, '').localeCompare(b.replace(/^\w+:/, ''))), n = {new:0, upd:0, miss:0, ord:0};
       if(!keys.length) return {n, keys, snap:got.get('main') ? {cases:snapBy(got.get('main').cases || [], 'id'), projects:snapBy(got.get('main').projects || [], 'id'), settings:JSON.stringify(got.get('main').settings)} : null,
         os:Object.fromEntries(DB.projects.map(p => [p.id, snapBy(Object.values(got.get('orders:' + p.id) || {}), 'orderNo')]))};
-      keys.forEach(k => { const it = got.get(k), x = it && obApply(it); if(n[x] != null) n[x]++; });
+      keys.forEach(k => { const it = got.get(k), x = it && obApply(it); if(x === 'ord') n.ord += it.done; else if(n[x] != null) n[x]++; });
       DB.projects.forEach(p => { p.orderCount = Object.keys(ORDERS[p.id] || {}).length; put('orders:' + p.id, ORDERS[p.id] || {}); });
       DB.meta.changes = (DB.meta.changes || 0) + keys.length; put('main', DB); keys.forEach(del);
       return {n, keys, snap:mainSnap(), os:Object.fromEntries(DB.projects.map(p => [p.id, orderSnap(p.id)]))};
     });
     if(r.snap) Object.assign(BASE, r.snap); Object.assign(BASE.orders, r.os);
-    if(r.keys.length || _merged){ rebuildIndex(); softRender(); }
+    if(r.keys.length || _merged){ rebuildIndex(); softRender(); if(document.activeElement === $('rsIn')) renderRet(); }   // 刷條碼時游標一直在框裡，待查清單也要跟著重新比對
     if(r.keys.length){ tellTabs(); const n = r.n;
-      toast(`已從「同品項訂單批次整理」收到：新案件 ${n.new} 筆、更新 ${n.upd} 筆${n.miss ? `、${n.miss} 筆找不到原案件` : ''}`, 5000); }
+      toast(`已從「同品項訂單批次整理」收到：${[n.ord ? `訂單資料 ${n.ord} 筆` : '', n.new || n.upd || !n.ord ? `新案件 ${n.new} 筆、更新 ${n.upd} 筆` : ''].filter(Boolean).join('、')}${n.miss ? `、${n.miss} 筆找不到原案件` : ''}`, 5000); }
   }catch(e){ console.error(e); }
 }
 let _day = today();
