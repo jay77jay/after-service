@@ -84,7 +84,7 @@ const row = (seq, no, name, phone, trk, st = '', res = '') => ['2026-12-01 10:00
 
   // --- 來回件、另一筆託運單 ---
   c = (await cases('AA0001'))[0]; await ev(id => { const t = getCase(id).tasks.find(t => t.kind === '來回件'); updTask(id, t.id, 'tracking', '3887447001'); updTask(id, t.id, 'retTracking', '230-744-7002'); closeDrawer(); }, c.id);
-  await imp('P1', 'd.xlsx', [row(3, 'AA0003', '陳大文', '0911000003', '3887448001')]);
+  { const run = imp('P1', 'd.xlsx', [row(3, 'AA0003', '陳大文', '0911000003', '3887448001')]); await p.click('dialog.ask button[data-v="both"]'); await run; }   // 單號不同會問：兩張都有寄
   const ft = await ev(() => ['3887447001', '230 744 7002', '388-744-8001', '3887441001'].map(n => { const x = findTrack(n); return x && x.orderNo + ':' + x.leg; }).join());
   ok('來回件去程、回程、另一筆託運單、原單號都查得回來', ft === 'AA0001:go,AA0001:ret,AA0003:other,AA0001:orig', ft);
   const s2 = await ev(() => { F.kpi = 'all'; F.q = '230-744-7002'; const n = filteredCases().map(c => c.orderNo).join(); F.q = ''; return n; }); ok('案件總覽搜尋帶橫線的回程單號', s2 === 'AA0001', s2);

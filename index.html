@@ -379,7 +379,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
   </div>
   <div class="card">
     <h3>匯入出貨主檔</h3>
-    <div class="hint">可多選：你整理過的出貨檔 xlsx（建單時間／發送人名稱／訂單號碼／欄1／收貨人…）、新竹原始 Summary CSV（Big5 自動判斷）、「新竹物流查詢單號」（訂單編號那欄沒標題也可以）、7-11「店到店」分頁（要有訂單編號、查詢單號）、全家官網「店到店成功訂單報表」。同訂單編號重複匯入會更新資料，不會影響已建立的案件。</div>
+    <div class="hint">可多選：你整理過的出貨檔 xlsx（建單時間／發送人名稱／訂單號碼／欄1／收貨人…）、新竹原始 Summary CSV（Big5 自動判斷）、「新竹物流查詢單號」（訂單編號那欄沒標題也可以）、7-11「店到店」分頁（要有訂單編號、查詢單號）、全家官網「店到店成功訂單報表」。同訂單編號重複匯入會更新資料，不會影響已建立的案件。<br>♻ <b>託運單號換過了</b>：一樣把新檔匯入同一個專案，系統會停下來問「舊單作廢」還是「兩張都有寄」。</div>
     <div class="row">
       <select id="impProj"></select>
       <label class="mute"><input type="checkbox" id="impStation" checked> 「站所回報／欄2」有內容的訂單自動建立「配送異常」案件</label>
@@ -419,7 +419,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-31-003';
+const VERSION = 'v2026-12-31-004';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -2241,11 +2241,40 @@ async function askBadNo(name, rows, bad){
     <div class="mute">最好回去修檔案：把正確的訂單編號貼進去，欄位格式設成「文字」。<br>如果沒有訂單編號可以用，可以改用託運單號當編號：刷退回件查得到，但用訂單編號會查不到。${noTrk ? `<br>其中 ${noTrk} 筆也沒有託運單號，會略過。` : ''}</div>
     <div class="foot"><button class="b p" data-v="">先不匯入，回去修檔案</button><button class="b" data-v="alt">這 ${bad.length} 筆改用託運單號當編號，繼續匯入</button></div>`);
 }
+/* 同一張訂單出現不同託運單號（v2026-12-31-004）：系統分不出是「補寄」還是「舊單作廢換新」，匯入時問人。
+   作廢：新單號變主單號，舊的只留在歷程（field 有「舊單作廢」），不再查得到、也不算補寄；兩張都有寄：照舊記成另一筆託運單，kept＝問過了 */
+const VOID_FIELD = '託運單號（舊單作廢）';
+const isVoidNo = (o, no) => ((o && o.history) || []).some(h => /舊單作廢/.test(h.field) && cleanNo(h.old) === no);
+const rowOlder = (ex, r) => (!ex.fromOB || !!ex.file) && !!r.createdAt && !!ex.createdAt && r.createdAt < ex.createdAt;
+const caseHasNo = (no, t) => DB.cases.some(c => c.orderNo === no && ((c.retParcels||[]).some(x => cleanNo(x) === t) || (c.tasks||[]).some(x => cleanNo(x.tracking) === t || cleanNo(x.retTracking) === t)));
+function trkConflicts(pid, rows){
+  const cur = new Map(), out = [];
+  for(const r of rows){ if(!r.tracking) continue;
+    const ex = ORDERS[pid][r.orderNo]; let c = cur.get(r.orderNo);
+    if(!c) cur.set(r.orderNo, c = {tracking:cleanNo(ex && ex.tracking), createdAt:ex && ex.createdAt, fromOB:ex && ex.fromOB, file:ex && ex.file, seen:new Set()});
+    if(!c.tracking){ c.tracking = r.tracking; c.createdAt = r.createdAt; continue; }
+    if(r.tracking === c.tracking || c.seen.has(r.tracking)) continue; c.seen.add(r.tracking);
+    if(isVoidNo(ex, r.tracking) || caseHasNo(r.orderNo, r.tracking) || ((ex && ex.history) || []).some(h => h.field === '另一筆託運單' && h.kept && cleanNo(h.new) === r.tracking)) continue;
+    const older = rowOlder(c, r); out.push({k:r.orderNo + '|' + r.tracking, no:r.orderNo, seq:r.seq, name:r.name, old:older ? r.tracking : c.tracking, oldAt:older ? r.createdAt : c.createdAt, new:older ? c.tracking : r.tracking, newAt:older ? c.createdAt : r.createdAt});
+  }
+  return out;
+}
+/** 回傳 Map(訂單|單號 → 'void'／'both')；沒選就關掉回傳 null（整張表不匯入） */
+async function askTrk(name, L){
+  let box; const v = await askDialog(`<h3>有 ${L.length} 張訂單的託運單號不一樣</h3><div class="mute">${esc(name)}</div><div style="margin:8px 0">同一張訂單有兩個單號，請選是哪一種：</div>
+    <div class="it">♻ <b>舊單作廢</b>：舊的那張沒有寄出（或已經收回），重新開了新單。以後只認新單號。</div>
+    <div class="it">📦 <b>兩張都有寄</b>：補寄、重寄，兩件都交給物流。兩個單號都留著，並提醒「已補寄，勿重寄」。</div>
+    <div class="mute">大部分選哪一種就按哪一顆。少數不一樣的先<b>取消勾選</b>，會用另一種方式處理。</div>
+    <div style="max-height:260px;overflow:auto;margin:8px 0"><table class="t"><tr><th></th><th>單序</th><th>訂單編號</th><th>收件人</th><th>舊單號</th><th>新單號</th></tr>${L.map((x, i) => `<tr><td><input type="checkbox" data-i="${i}" checked></td><td>${esc(x.seq)}</td><td>${esc(x.no)}</td><td>${esc(x.name)}</td><td>${esc(x.old)}<div class="mute">${esc(x.oldAt||'')}</div></td><td><b>${esc(x.new)}</b><div class="mute">${esc(x.newAt||'')}</div></td></tr>`).join('')}</table></div>
+    <div class="foot"><button class="b" data-v="void">♻ 舊單作廢，換成新單號</button><button class="b" data-v="both">📦 兩張都有寄</button><button class="b" data-v="">不確定，先不匯入</button></div>`, d => { box = d; });
+  if(!v) return null;
+  return new Map(L.map((x, i) => [x.k, box.querySelector(`[data-i="${i}"]`).checked ? v : v === 'void' ? 'both' : 'void']));
+}
 async function importMaster(files){
   const pid = $('impProj').value;
   if(!pid) return toast('請先建立專案');
   const mkStation = $('impStation').checked;
-  const out = []; let nNew=0, nUpd=0, nSt=0, nStUpd=0, nStMerge=0; const diffs = [], reship = [];
+  const out = []; let nNew=0, nUpd=0, nSt=0, nStUpd=0, nStMerge=0; const diffs = [], reship = [], voided = []; let nVoidSkip = 0;
   ORDERS[pid] = ORDERS[pid] || {};
   const P = DB.projects.find(p=>p.id===pid);
   for(const file of files){
@@ -2260,18 +2289,30 @@ async function importMaster(files){
       const bad = rows.filter(r => r.badNo), ask = bad.filter(r => !(r.tracking && IDX.track[r.tracking]));   // 之前已經用託運單號匯入過的，不用再問
       if(ask.length && !await askBadNo(t.name, rows, ask)){ out.push(`✗ ${t.name}：沒有匯入（${ask.length} 筆訂單編號不能用：${ask.slice(0,5).map(r => `單序 ${r.seq||'—'}「${r.orderNo}」`).join('、')}）`); continue; }
       bad.forEach(fixBadNo); rows = rows.filter(r => r.orderNo); rows.forEach(r => delete r.badNo);
+      const cf = trkConflicts(pid, rows), pick = cf.length ? await askTrk(t.name, cf) : new Map();
+      if(!pick){ out.push(`✗ ${t.name}：沒有匯入（${cf.length} 張訂單的託運單號不一樣，還沒決定舊單要不要作廢）`); continue; }
       let a=0, u=0;
       for(const r of rows){
         r.file = file.name;
-        const ex = ORDERS[pid][r.orderNo];
+        let ex = ORDERS[pid][r.orderNo];
+        if(ex && r.tracking && ex.tracking && r.tracking !== cleanNo(ex.tracking)){
+          if(isVoidNo(ex, r.tracking)){ nVoidSkip++; continue; }
+          if(pick.get(r.orderNo + '|' + r.tracking) === 'void'){
+            const older = rowOlder(ex, r), from = older ? r.tracking : cleanNo(ex.tracking), to = older ? cleanNo(ex.tracking) : r.tracking, w = older ? r : ex;
+            const history = (ex.history || []).filter(h => !(h.field === '另一筆託運單' && [from, to].includes(cleanNo(h.new))));
+            history.push({t:nowIso(), field:VOID_FIELD, old:from, new:to, file:file.name, info:`舊單序 ${w.seq||''}、舊內容 ${w.contents||''}、舊建單 ${w.createdAt||''}`});
+            ex = ORDERS[pid][r.orderNo] = Object.assign({}, ex, {history}, older ? {} : {tracking:r.tracking});
+            voided.push(`${r.orderNo} ${ex.name}：${from} → ${to}`); if(older) continue;
+          }
+        }
         if(ex){
           // 託運單號不同 = 同訂單的另一筆出貨（補寄/重寄），不覆蓋原始出貨資料，只記錄
           if(r.tracking && ex.tracking && r.tracking !== cleanNo(ex.tracking)){
             const hist = (ex.history || []).slice();
             if(!hist.some(h => h.field === '另一筆託運單' && h.new === r.tracking)){
-              hist.push({t:r.createdAt || nowIso(), field:'另一筆託運單', old:'', new:r.tracking, file:file.name, info:`${r.createdAt} ${r.name} ${r.address}`});
+              hist.push({t:r.createdAt || nowIso(), field:'另一筆託運單', old:'', new:r.tracking, file:file.name, info:`${r.createdAt} ${r.name} ${r.address}`, kept:true});
               ex.history = hist; reship.push(`${r.orderNo} ${r.name}：${r.tracking}（建單 ${r.createdAt}）`);
-            }
+            } else if(pick.has(r.orderNo + '|' + r.tracking)) ex.history = hist.map(h => h.field === '另一筆託運單' && h.new === r.tracking ? Object.assign({}, h, {kept:true}) : h);   // 問過了，下次不再問
             continue;
           }
           // 保留原有站所回報（若新檔沒有）
@@ -2303,6 +2344,8 @@ async function importMaster(files){
   if(mkStation) out.push(`站所回報：新建配送異常案件 ${nSt} 筆、併入還沒結案的案件 ${nStMerge} 筆、更新 ${nStUpd} 筆`);
   if(relinked) out.push(`先前找不到主檔的案件已重新對上 ${relinked} 筆`);
   if(diffs.length) out.push(`\n⚠ ${diffs.length} 筆收件資訊與既有資料不同，已以「這次匯入的檔案」為準（舊值保留在訂單歷程）：\n` + diffs.slice(0,30).join('\n') + (diffs.length>30?`\n…其餘 ${diffs.length-30} 筆`:''));
+  if(voided.length) out.push(`\n♻ ${voided.length} 張換成新單號，舊單作廢（舊單號留在訂單歷程）：\n` + voided.slice(0,30).join('\n') + (voided.length>30?`\n…其餘 ${voided.length-30} 張`:''));
+  if(nVoidSkip) out.push(`\nℹ 檔案裡有 ${nVoidSkip} 筆是已經作廢的舊單號，已略過`);
   if(reship.length) out.push(`\nℹ ${reship.length} 筆是同訂單的另一筆託運單（補寄/重寄），未覆蓋原始出貨，已記入訂單歷程；要回填到案件請用「待出貨 → 回填託運單號」：\n` + reship.join('\n'));
   { const n = RS.rows.filter(r => rsEval(r).k !== 'wait' && r.waited).length; if(n) out.push(`\n📥 退回登記的待查清單有 ${n} 件對到了，請到「退回登記」確認後建立`); }
   { const n = cwList().filter(c => callHit(c.no)).length; if(n) out.push(`\n📞 有 ${n} 件站所來電接得上訂單了，請到「新增案件」按「帶入，確認後建立」`); }
@@ -3409,7 +3452,7 @@ function obOrders(it){
     if(!ex){ O[no] = {orderNo:no, seq:String(r.seq ?? ''), ...v, tracking:t, contents:r.contents||'', carrier:r.carrier||'', createdAt:r.at||at, sender:P.sender||P.client||'', fromOB:true, obAt:at, station:{}, history:[]}; if(no !== r.orderNo) O[no].origNo = r.orderNo; n++; continue; }
     const hist = (ex.history||[]).slice(), old = cleanNo(ex.tracking), own = ex.fromOB && !ex.manual;
     for(const [f, lab] of [['name','收件人'],['phone','電話'],['address','地址']]){ if(!v[f] || v[f] === ex[f] || (ex[f] && !own)) continue; if(ex[f]) hist.push({t:at, field:lab, old:ex[f], new:v[f], file:'同品項訂單批次整理'}); ex[f] = v[f]; }
-    if(t && t !== old){
+    if(t && t !== old && !isVoidNo(ex, t)){
       if(!old || (r.prev && cleanNo(r.prev) === old)) ex.tracking = t;   // 補上單號，或阿空更正單號
       else if(!hist.some(h => h.field === '另一筆託運單' && cleanNo(h.new) === t) && !DB.cases.some(c => c.orderNo === no && (c.tasks||[]).some(x => cleanNo(x.tracking) === t || cleanNo(x.retTracking) === t))) hist.push({t:at, field:'另一筆託運單', old:'', new:t, file:'同品項訂單批次整理', info:`${v.name} ${v.address}`});
     }
