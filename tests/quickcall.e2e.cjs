@@ -34,6 +34,7 @@ const H = ['建單時間','發送人名稱','訂單號碼','欄1','收貨人','�
   const f = fs.readFileSync(book(path.join(TMP, 'a.xlsx'), [['S', [H, ['2026-12-30 10:00:00','測試',1,'DD00000009','丁','0911000009','台北市測試路9號','3508819484','x','1']]]])).toString('base64');
   await ev(() => { $('impProj').value = 'P1'; }); const out = await ev(async b => { const u = Uint8Array.from(atob(b), c => c.charCodeAt(0)); await importMaster([new File([u], 'a.xlsx')]); return $('impOut').textContent; }, f);
   ok('匯入後提示有 1 件接得上了', /有 1 件站所來電接得上訂單了/.test(out), out);
+  ok('匯入後專案選單不會跳回；換目前專案才跟著換', await ev(() => { $('impProj').value = 'P2'; renderAll(); const a = $('impProj').value; CUR = 'P2'; renderAll(); CUR = 'P1'; renderAll(); return a === 'P2' && $('impProj').value === 'P1'; }));
   await ev(() => gotoTab('cases')); await p.click('#cwCases button:has-text("帶入")'); await wait(200);
   ok('帶入時用原本的通知日', await ev(() => PREVIEW.length === 1 && PREVIEW[0].orderNo === 'DD00000009' && PREVIEW[0].receivedAt === '2026-12-30'));
   await go(); const d = await C('DD00000009'); ok('建立後從提醒清單消失，另一件還在', d.length === 1 && d[0].calls[0][0] === '2026-12-30' && await ev(() => RS.calls.length === 1 && RS.calls[0].no === '3504341151'), d);

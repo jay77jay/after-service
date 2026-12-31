@@ -420,7 +420,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-31-006';
+const VERSION = 'v2026-12-31-007';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -1048,14 +1048,17 @@ function fillSelects(){
   $('bulkResp').innerHTML = RESPS.map(t=>`<option>${t}</option>`).join('');
   $('manType').innerHTML = TYPES.map(t=>`<option>${t}</option>`).join('');
 }
+let _impCur = null;   // 匯入後重畫時保留使用者選的專案；換了目前專案才跟著換（以前會跳回去，第二個檔就匯錯專案）
 function renderProjSel(){
+  const impKeep = _impCur === CUR ? $('impProj').value : '';
   const pj = DB.projects.filter(p => p.kind !== 'daily'), dl = DB.projects.filter(p => p.kind === 'daily');
   const opt = p => `<option value="${p.id}">${esc(p.name)}</option>`;
   $('projSel').innerHTML = `<option value="">【全部】</option><option value="${SCOPE_PROJ}">【全部專案】</option><option value="${SCOPE_DAILY}">【全部日常】</option>`
     + (pj.length ? `<optgroup label="專案">${pj.map(opt).join('')}</optgroup>` : '') + (dl.length ? `<optgroup label="日常（非專案）">${dl.map(opt).join('')}</optgroup>` : '');
   $('projSel').value = CUR;
   $('impProj').innerHTML = DB.projects.length ? DB.projects.map(opt).join('') : `<option value="">（請先建立專案）</option>`;
-  if(CUR && !isSpecialScope()) $('impProj').value = CUR;
+  if(impKeep && projOf(impKeep)) $('impProj').value = impKeep; else if(CUR && !isSpecialScope()) $('impProj').value = CUR;
+  _impCur = CUR;
   if($('manPid')) $('manPid').innerHTML = DB.projects.map(p => `<option value="${p.id}">${esc(p.name)}${p.kind==='daily'?'（日常）':''}</option>`).join('');
   if($('manPid') && defaultDailyPid()) $('manPid').value = defaultDailyPid();
 }
@@ -1097,7 +1100,7 @@ const GUIDES = [
     ['add','#previewCard,#pasteTxt','下面會自動接上訂單。站所有說<b>保留到哪天</b>就填，再按「建立勾選的案件」。'],
     ['add','#cwAdd,#pasteTxt','<b>接不上的</b>會列在最上面：匯入那批的託運資料，就會自動接上。'],
     ['cases','#callBox','期限還沒填的，直接在「<b>保留到哪天</b>」那格選日期。'],
-    ['cases','#callDl,#callBox','按「<b>下載給客戶確認</b>」，把 Excel 傳給廠商填。只有一件時，也可以<b>點那一列</b>複製 LINE 文字。我們不直接打給客人。'],
+    ['cases','#callDl,#callBox','按「<b>下載給客戶確認</b>」，把 Excel 傳給廠商。只有一件時，也可以<b>點那一列</b>複製 LINE 文字。我們不直接打給客人。'],
     ['cases','#callBox','還沒處理完的都會列在案件總覽上方，廠商回覆後<b>點那一列</b>選回覆結果。沒有列出來＝目前沒有要追的。']]},
   {id:'line', t:'📝 廠商說要換貨、補寄、改地址', d:'LINE 傳來的文字，或退回表格', s:[
     ['add','#pasteTxt','把 LINE 文字<b>整段貼上</b>，Excel 就連標題列一起複製貼上。'],
@@ -1244,21 +1247,21 @@ function holdFill(){
 }
 /** 站所講的原因：快速登記時打的原文，沒有就用分類 */
 function callSay(c){ const L = lastCall(c), m = [...String(c.request||'').matchAll(/站所通知無法送達（託運單 ([^）]+)）：([^\n]+)/g)].filter(m => cleanNo(m[1]) === cleanNo(L.tracking)).pop(); return m ? m[2].trim() : L.reason === '其他' ? '無法送達' : L.reason; }
-/** 給客戶填的 Excel：不放姓名、電話、地址；不同廠商分開存 */
+/** 給客戶確認的 Excel（Jay 2026-12-31 定 6 欄）：不放姓名、電話、地址；不同廠商分開存 */
 async function callExport(){
   const all = DB.cases.map(c => ({c, s:callStage(c)})).filter(x => x.s && CALL_ASKING.includes(x.s.k)), fresh = all.filter(x => !lastCall(x.c).told); if(!all.length) return;
   const nb = all.filter(holdBlank).length, nc = new Set(all.map(x => clientOf(x.c.pid))).size;
-  const v = await askDialog(`<h3>下載給客戶確認</h3><div>一件一列，客戶在右邊的空白欄填好傳回來。檔案有訂單編號、託運單號、商品、站所說的原因和期限，<b>沒有姓名、電話、地址</b>。</div>${nc > 1 ? `<div class="infoline">有 ${nc} 家廠商，會分成 ${nc} 個檔。</div>` : ''}${nb ? `<div class="warnline">⚠ 有 ${nb} 件沒填保留期限，檔案上會寫「請盡快回覆」。</div>` : ''}
+  const v = await askDialog(`<h3>下載給客戶確認</h3><div>一件一列：訂單編號、託運單號、商品、通知日、站所說的原因、保留到哪天，<b>沒有姓名、電話、地址</b>。</div>${nc > 1 ? `<div class="infoline">有 ${nc} 家廠商，會分成 ${nc} 個檔。</div>` : ''}${nb ? `<div class="warnline">⚠ 有 ${nb} 件沒填保留期限，檔案上那格會是空白。</div>` : ''}
     <div class="mute">下載後會記成「已通知，等廠商回覆」，檔案記得要傳給客戶。</div>
     <div class="foot">${fresh.length ? `<button class="b p" data-v="new">${fresh.length < all.length ? `只下載還沒通知的 ${fresh.length} 件` : `下載 ${all.length} 件`}</button>` : ''}${fresh.length < all.length ? `<button class="b ${fresh.length ? '' : 'p'}" data-v="all">下載全部還沒回覆的 ${all.length} 件</button>` : ''}<button class="b" data-v="">取消</button></div>`);
   if(!v) return;
   const by = {}; (v === 'new' ? fresh : all).forEach(x => (by[clientOf(x.c.pid)] = by[clientOf(x.c.pid)] || []).push(x));
   Object.entries(by).forEach(([cl, L], i) => {
-    const aoa = [[`物流通知無法送達，共 ${L.length} 件，請協助聯絡客人，並在右邊「請填」的欄位回覆（${today()}）`], [],
-      ['訂單編號','託運單號','商品','通知日','物流說明','包裹保留到','請於何時前回覆','請填：處理方式（再配送／客人自取／不要了）','請填：正確電話（有改才填）','請填：正確地址（有改才填）','請填：方便收件時間','請填：備註']];
-    L.forEach(({c, s}) => { const q = lastCall(c), o = caseOrder(c)||{}, by = q.hold ? addDays(q.hold, -1) : '';
-      aoa.push([c.orderNo, q.tracking || o.tracking || '', o.contents || '', md(q.date), callSay(c), s.k === 'back' ? '已退回倉庫' : s.k === 'expired' ? `${md(q.hold)}（已過期）` : q.hold ? md(q.hold) : '', s.k !== 'back' && by > today() ? md(by) : by === today() && s.k !== 'back' ? '今天' : '請盡快回覆', '', '', '', '', '']); });
-    setTimeout(() => writeXlsx(aoa, `${String(cl).replace(/[\\/:*?"<>|]/g, '_')}_物流無法送達待確認_${today().replace(/-/g,'')}.xlsx`, '待確認', [20,13,36,8,28,14,15,40,24,34,20,20]), i*400);
+    const aoa = [[`物流通知無法送達，共 ${L.length} 件，請協助聯絡客人並回覆處理方式（${today()}）`], [],
+      ['訂單編號','託運單號','商品','通知日','物流說明','站所通知包裹保留到']];
+    L.forEach(({c, s}) => { const q = lastCall(c), o = caseOrder(c)||{};
+      aoa.push([c.orderNo, q.tracking || o.tracking || '', o.contents || '', md(q.date), callSay(c), s.k === 'back' ? '已退回倉庫' : s.k === 'expired' ? `${md(q.hold)}（已過期）` : q.hold ? md(q.hold) : '']); });
+    setTimeout(() => writeXlsx(aoa, `${String(cl).replace(/[\\/:*?"<>|]/g, '_')}_物流無法送達待確認_${today().replace(/-/g,'')}.xlsx`, '待確認', [20,13,36,8,28,20]), i*400);
     L.forEach(({c}) => { lastCall(c).told = today(); addLog(c, '下載給客戶確認的清單'); });
   });
   saveMain(); renderAll(); toast('已下載，記得傳給客戶');

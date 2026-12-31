@@ -31,7 +31,8 @@ const os = require('os'), TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'as-ce-'))
   const X = await dl('dialog button:has-text("下載 3 件")'), k = Object.keys(X), one = X[k.find(n => /廠商P1/.test(n))], two = X[k.find(n => /廠商P2/.test(n))];
   ok('兩家廠商分開', k.length === 2 && one.length === 5 && two.length === 4, k);
   const R = Object.fromEntries(one.slice(3).map(r => [r[0], r]));
-  ok('站所原文、期限、回覆期限', R.AA00000001[1] === '3504340001' && R.AA00000001[2] === 'T恤 M×1' && R.AA00000001[4] === '地址有誤，路名是英文' && R.AA00000001[6] === '今天' && R.AA00000002[4] === '電話少一碼' && R.AA00000002[6] === '請盡快回覆', R);
+  ok('只有 6 欄', one[2].join() === '訂單編號,託運單號,商品,通知日,物流說明,站所通知包裹保留到', one[2]);
+  ok('站所原文、期限', R.AA00000001[1] === '3504340001' && R.AA00000001[2] === 'T恤 M×1' && R.AA00000001[4] === '地址有誤，路名是英文' && R.AA00000001[5] === await ev(d => md(d), D[1]) && R.AA00000002[4] === '電話少一碼' && !R.AA00000002[5], R);
   ok('沒有姓名、電話、地址', !/收件甲|09110000|測試路/.test(JSON.stringify(X)));
   ok('記成等廠商回覆', await ev(() => DB.cases.every(c => callStage(c).k === 'wait')));
   await p.reload(); await p.waitForFunction(() => BASE.settings != null); await wait(500);
