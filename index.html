@@ -420,7 +420,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-31-005';
+const VERSION = 'v2026-12-31-006';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -1096,7 +1096,8 @@ const GUIDES = [
     ['add','#pasteTxt','只打「<b>託運單號　原因</b>」，一行一件，按「解析」。例：3500000000 收件人聯繫不上'],
     ['add','#previewCard,#pasteTxt','下面會自動接上訂單。站所有說<b>保留到哪天</b>就填，再按「建立勾選的案件」。'],
     ['add','#cwAdd,#pasteTxt','<b>接不上的</b>會列在最上面：匯入那批的託運資料，就會自動接上。'],
-    ['cases','#callBox','到案件總覽<b>點那一列</b>打開案件，按「<b>複製給廠商的 LINE 文字</b>」，貼給廠商。我們不直接打給客人。'],
+    ['cases','#callBox','期限還沒填的，直接在「<b>保留到哪天</b>」那格選日期。'],
+    ['cases','#callDl,#callBox','按「<b>下載給客戶確認</b>」，把 Excel 傳給廠商填。只有一件時，也可以<b>點那一列</b>複製 LINE 文字。我們不直接打給客人。'],
     ['cases','#callBox','還沒處理完的都會列在案件總覽上方，廠商回覆後<b>點那一列</b>選回覆結果。沒有列出來＝目前沒有要追的。']]},
   {id:'line', t:'📝 廠商說要換貨、補寄、改地址', d:'LINE 傳來的文字，或退回表格', s:[
     ['add','#pasteTxt','把 LINE 文字<b>整段貼上</b>，Excel 就連標題列一起複製貼上。'],
@@ -1212,9 +1213,55 @@ function resetFilter(){ F = {kpi:'open', type:'', resp:'', res:'', q:'', from:''
 /* 物流來電待追蹤：不管目前選哪個專案都列出來，免得漏掉快到期的 */
 function renderCalls(){
   const L = DB.cases.map(c => ({c, s:callStage(c)})).filter(x => x.s).sort((a,b) => (a.s.hold||'9999').localeCompare(b.s.hold||'9999') || (a.c.receivedAt||'').localeCompare(b.c.receivedAt||''));
-  const n = k => L.filter(x => dueCls(x.s.hold) === k).length, t = n('today'), o = n('over');
+  const n = k => L.filter(x => dueCls(x.s.hold) === k).length, t = n('today'), o = n('over'), ask = L.filter(x => CALL_ASKING.includes(x.s.k)).length, blank = L.filter(holdBlank).length;
   $('callBox').innerHTML = !L.length ? '' : `<div class="card" style="padding:10px 14px"><h3 style="margin:0 0 6px">📞 物流來電待追蹤 ${L.length} 件 ${o ? `<span class="due over">已過期 ${o}</span>` : ''} ${t ? `<span class="due today">今天到期 ${t}</span>` : ''} <span class="mute" style="font-weight:400">全部專案都列在這裡，點一下打開</span></h3>
-    <div style="overflow-x:auto"><table class="t"><tr><th>期限</th><th>現在要做什麼</th><th>專案</th><th>訂單編號</th><th>收件人</th><th>託運單號</th><th>原因</th></tr>${L.map(({c,s}) => { const q = lastCall(c), r = caseOrder(c)||{}; return `<tr class="click" onclick="openCase('${c.id}')"><td>${dueTag(s.hold, s.k === 'pickup' ? '自取 ' : '') || '<span class="mute">—</span>'}</td><td><b>${esc(s.label)}</b></td><td class="mute">${esc(projName(c.pid))}</td><td>${esc(c.orderNo)}</td><td>${esc(r.name || c.reqName || '')}</td><td>${esc(q.tracking || r.tracking || '')}</td><td>${esc(q.reason)}</td></tr>`; }).join('')}</table></div></div>`;
+    <div class="row" style="margin:0 0 8px">${ask ? `<button class="b p" id="callDl" onclick="callExport()">⬇ 下載給客戶確認（${ask} 件）</button>` : ''}${blank ? `<span style="margin-left:auto">還有 ${blank} 件沒填期限，一次填成 <input type="date" id="holdAll" value="${addDays(today(), 2)}"> <button class="b s" onclick="holdFill()">全部套用</button></span>` : ''}</div>
+    <div style="overflow-x:auto"><table class="t"><tr><th>保留到哪天</th><th>現在要做什麼</th><th>專案</th><th>訂單編號</th><th>收件人</th><th>託運單號</th><th>原因</th></tr>${L.map(({c,s}) => { const q = lastCall(c), r = caseOrder(c)||{}; return `<tr class="click" onclick="openCase('${c.id}')"><td ${HOLD_EDIT.includes(s.k) ? 'onclick="event.stopPropagation()"' : ''}>${HOLD_EDIT.includes(s.k) ? holdInput(c) : dueTag(s.hold, '自取 ') || '<span class="mute">—</span>'}</td><td><b>${esc(s.label)}</b></td><td class="mute">${esc(projName(c.pid))}</td><td>${esc(c.orderNo)}</td><td>${esc(r.name || c.reqName || '')}</td><td>${esc(q.tracking || r.tracking || '')}</td><td>${esc(q.reason)}</td></tr>`; }).join('')}</table></div></div>`;
+}
+/* 期限直接在清單上補、改；整批下載給客戶確認（v2026-12-31-006） */
+const HOLD_EDIT = ['tell','wait','expired','notify'], CALL_ASKING = ['tell','wait','expired','back'];
+const holdBlank = x => HOLD_EDIT.includes(x.s.k) && !lastCall(x.c).hold;
+let _holdT, _holdDirty = false;
+/** 還在填下一格時先不重畫，免得游標跑掉 */
+function holdDraw(){ const a = document.activeElement; if(!_holdDirty || (a && a.dataset && a.dataset.hold)) return; _holdDirty = false; renderCalls(); if($('dBody').querySelector('[data-hold]')) renderDrawer(); }
+/** 用鍵盤打日期時每打一碼都會觸發 change：等停下來或離開格子才存 */
+const holdInput = c => { const h = lastCall(c).hold || '', k = dueCls(h); return `<input type="date" data-hold="${c.id}" value="${h}" style="width:135px" onchange="clearTimeout(_holdT);_holdT=setTimeout(()=>holdSet(this),1500)" onblur="holdSet(this);setTimeout(holdDraw,0)">${k ? `<div><span class="due ${k}">${k === 'over' ? '已過期' : '今天到期'}</span></div>` : ''}`; };
+function holdPut(c, v){
+  const L = lastCall(c), old = L.hold; L.hold = v;
+  if(/^物流來電：/.test(c.request||'')) c.request = `物流來電：${L.reason}${v ? `，保留到 ${md(v)}` : ''}`;
+  addLog(c, `保留期限：${old ? md(old) : '沒填'} → ${v ? md(v) : '沒填'}`);
+}
+function holdSet(el){
+  clearTimeout(_holdT); if(!el.isConnected) return; const c = getCase(el.dataset.hold), L = c && lastCall(c), v = el.value; if(!L || v === (L.hold||'')) return;
+  if(!v && el.validity.badInput) return;
+  if(v && v < L.date){ el.value = L.hold||''; return toast(`期限比通知日（${md(L.date)}）還早，請確認`); }
+  holdPut(c, v); _holdDirty = true; saveMain(); setTimeout(holdDraw, 0); toast(v ? `已存：保留到 ${md(v)}` : '已清掉期限');
+}
+function holdFill(){
+  const v = $('holdAll').value, L = DB.cases.map(c => ({c, s:callStage(c)})).filter(x => x.s && holdBlank(x)); if(!v) return toast('請先選日期');
+  if(L.some(x => v < lastCall(x.c).date)) return toast('期限比通知日還早，請確認');
+  L.forEach(x => holdPut(x.c, v)); saveMain(); renderCalls(); toast(`${L.length} 件都填成保留到 ${md(v)}`);
+}
+/** 站所講的原因：快速登記時打的原文，沒有就用分類 */
+function callSay(c){ const L = lastCall(c), m = [...String(c.request||'').matchAll(/站所通知無法送達（託運單 ([^）]+)）：([^\n]+)/g)].filter(m => cleanNo(m[1]) === cleanNo(L.tracking)).pop(); return m ? m[2].trim() : L.reason === '其他' ? '無法送達' : L.reason; }
+/** 給客戶填的 Excel：不放姓名、電話、地址；不同廠商分開存 */
+async function callExport(){
+  const all = DB.cases.map(c => ({c, s:callStage(c)})).filter(x => x.s && CALL_ASKING.includes(x.s.k)), fresh = all.filter(x => !lastCall(x.c).told); if(!all.length) return;
+  const nb = all.filter(holdBlank).length, nc = new Set(all.map(x => clientOf(x.c.pid))).size;
+  const v = await askDialog(`<h3>下載給客戶確認</h3><div>一件一列，客戶在右邊的空白欄填好傳回來。檔案有訂單編號、託運單號、商品、站所說的原因和期限，<b>沒有姓名、電話、地址</b>。</div>${nc > 1 ? `<div class="infoline">有 ${nc} 家廠商，會分成 ${nc} 個檔。</div>` : ''}${nb ? `<div class="warnline">⚠ 有 ${nb} 件沒填保留期限，檔案上會寫「請盡快回覆」。</div>` : ''}
+    <div class="mute">下載後會記成「已通知，等廠商回覆」，檔案記得要傳給客戶。</div>
+    <div class="foot">${fresh.length ? `<button class="b p" data-v="new">${fresh.length < all.length ? `只下載還沒通知的 ${fresh.length} 件` : `下載 ${all.length} 件`}</button>` : ''}${fresh.length < all.length ? `<button class="b ${fresh.length ? '' : 'p'}" data-v="all">下載全部還沒回覆的 ${all.length} 件</button>` : ''}<button class="b" data-v="">取消</button></div>`);
+  if(!v) return;
+  const by = {}; (v === 'new' ? fresh : all).forEach(x => (by[clientOf(x.c.pid)] = by[clientOf(x.c.pid)] || []).push(x));
+  Object.entries(by).forEach(([cl, L], i) => {
+    const aoa = [[`物流通知無法送達，共 ${L.length} 件，請協助聯絡客人，並在右邊「請填」的欄位回覆（${today()}）`], [],
+      ['訂單編號','託運單號','商品','通知日','物流說明','包裹保留到','請於何時前回覆','請填：處理方式（再配送／客人自取／不要了）','請填：正確電話（有改才填）','請填：正確地址（有改才填）','請填：方便收件時間','請填：備註']];
+    L.forEach(({c, s}) => { const q = lastCall(c), o = caseOrder(c)||{}, by = q.hold ? addDays(q.hold, -1) : '';
+      aoa.push([c.orderNo, q.tracking || o.tracking || '', o.contents || '', md(q.date), callSay(c), s.k === 'back' ? '已退回倉庫' : s.k === 'expired' ? `${md(q.hold)}（已過期）` : q.hold ? md(q.hold) : '', s.k !== 'back' && by > today() ? md(by) : by === today() && s.k !== 'back' ? '今天' : '請盡快回覆', '', '', '', '', '']); });
+    setTimeout(() => writeXlsx(aoa, `${String(cl).replace(/[\\/:*?"<>|]/g, '_')}_物流無法送達待確認_${today().replace(/-/g,'')}.xlsx`, '待確認', [20,13,36,8,28,14,15,40,24,34,20,20]), i*400);
+    L.forEach(({c}) => { lastCall(c).told = today(); addLog(c, '下載給客戶確認的清單'); });
+  });
+  saveMain(); renderAll(); toast('已下載，記得傳給客戶');
 }
 /* 暫存區盤點：資料不齊、已經包好但還沒寄出也沒歸倉的包裹 */
 function renderStash(){
@@ -1415,7 +1462,7 @@ function callPanel(c){
   if(!CALLUI.mode && !L && c.source === 'manual' && !(c.tasks||[]).length && !c.closed && !c.cancelled) callForm(c, true);
   let h = `<div class="callbox"><h3>📞 物流來電</h3>`;
   (c.calls||[]).forEach((q, i) => h += `<div class="callrow">第 ${i+1} 次　${esc(callText(q))}${q.note ? `<div class="mute">說明（內部）：${esc(q.note)}</div>` : ''}</div>`);
-  if(s) h += `<div class="callnow">現在：${esc(s.label)}　${dueTag(s.hold, s.k === 'pickup' ? '自取 ' : undefined)}</div>`;
+  if(s) h += `<div class="callnow">現在：${esc(s.label)}　${HOLD_EDIT.includes(s.k) ? `保留到 ${holdInput(c)}` : dueTag(s.hold, '自取 ')}</div>`;
   else if(L && !c.closed && !c.cancelled && L.reply && L.reply.k === '再配送' && !(c.returnedToWh >= L.date)) h += `<div class="callnow">已通知物流再配送</div><div class="mute">送達了就按下面的「結案」；物流又來電就再記一次。</div>`;
   const m = CALLUI.mode;
   if(m === 'call') h += `<div class="grid3"><label class="f">原因<select data-k="reason" onchange="${cuSet}">${CALL_REASONS.map(r => `<option ${r===CALLUI.f.reason?'selected':''}>${r}</option>`).join('')}</select></label>${cuIn('date','來電日期','date')}${cuIn('hold','保留到哪天','date')}${cuIn('tracking','託運單號')}<div class="full">${cuIn('note','補充說明（只有內部看得到）')}</div></div>
