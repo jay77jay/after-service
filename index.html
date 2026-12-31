@@ -186,7 +186,8 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
     <h3>① 貼上客戶 LINE 文字，或 Excel 退回表格</h3>
     <div class="hint">直接把客戶 LINE 傳來的內容整段貼上，不用先貼到 Excel。<br>
       會依 <code>{換貨}</code> <code>{商品錯誤}</code> <code>{改地址}</code>… 分類，每個「訂單編號」為一筆；客戶沒寫標籤、只給「單號／地址／姓名／電話」一行一項也可以（單號也可以給託運單號）；自動用訂單編號對出貨主檔帶出 單序／地址／原託運單號／商品內容。<br>
-      📦 <b>物流退回的包裹</b>：在 Excel 把那幾列選起來複製（最好連標題列一起），直接貼在這裡按「解析」，會一次建好「已退回倉庫」的案件。</div>
+      📦 <b>物流退回的包裹</b>：在 Excel 把那幾列選起來複製（最好連標題列一起），直接貼在這裡按「解析」，會一次建好「已退回倉庫」的案件。<br>
+      📞 <b>只是站所打電話通知、包裹還沒回來</b>：一樣貼上按「解析」，再到下面選「📞 站所通知」。</div>
     <textarea id="pasteTxt" rows="10" placeholder="{換貨}&#10;訂單編號：A0000000001&#10;姓名：王小明&#10;電話：0912000000&#10;需求：T-shirt 【黑】 L號更改為XL號"></textarea>
     <div class="row" style="margin-top:8px">
       <label class="mute">客戶通知日期／包裹退回日期 <input type="date" id="pasteDate"></label>
@@ -415,7 +416,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-30-004';
+const VERSION = 'v2026-12-31-001';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -1902,8 +1903,8 @@ function retToPreview(x, date){
   else if(tc && existing.includes(tc)){ action = 'merge'; mergeId = tc.id; infos.push('這是重寄出去又被退回的包裹 → 併入原案件'); }
   else {
     const e = existing.find(c => isOpen(c) && !c.returnedToWh && (lastCall(c) || ['配送異常','改地址','改電話'].includes(c.type)));
-    if(e){ action = 'merge'; mergeId = e.id; infos.push(`已有「${e.type}」案件還沒處理完 → 併入，記錄包裹退回`); }
-    else if(S.open.length){ const m = S.open[S.open.length-1]; action = 'merge'; mergeId = m.id; infos.push(`已有「${m.type}」案件還沒結案 → 預設「併入」，記錄包裹退回`); }
+    if(e){ action = 'merge'; mergeId = e.id; infos.push(`已有「${e.type}」案件還沒處理完 → 併入同一案件`); }
+    else if(S.open.length){ const m = S.open[S.open.length-1]; action = 'merge'; mergeId = m.id; infos.push(`已有「${m.type}」案件還沒結案 → 預設「併入」`); }
     else if(existing.length) infos.push(`此訂單已有 ${existing.length} 筆案件：` + existing.map(c => `${c.type}(${caseStatus(c)})`).join('、'));
   }
   const cur = projOf(CUR), only = DB.projects.length === 1 ? DB.projects[0].id : '';
@@ -1920,6 +1921,23 @@ function applyReturn(c, p){
   c.returnedToWh = p.receivedAt;
   if(c.closed){ c.closed = false; addLog(c, '包裹又退回，案件重新開啟'); }
   addLog(c, `${md(p.receivedAt)} 包裹退回倉庫${tr ? `（${tr}）` : ''}`);
+}
+/* 站所電話通知、包裹還沒回來（v2026-12-31-001）：不登記退回，記成一筆物流來電 */
+function callReason(s){ s = s || ''; return /拒收/.test(s) ? '收件人拒收' : /地址|查無/.test(s) ? '地址有誤' : /聯繫不上|聯絡不上|聯絡不到|電聯|電話(少|錯|有誤|可能|空號|不通)|無人|不在/.test(s) ? '聯繫不上收件人' : /改時間|改期|改日/.test(s) ? '客人要求改時間' : '其他'; }
+const isCallRow = p => !!p.call && (!!p.ret || p.type === '配送異常');
+function setPvCall(p, on){
+  p.call = on ? (p.call || {reason:callReason(p.ret ? p.ret.reason : p.request), hold:''}) : null;
+  if(!p.ret) return;
+  p.back = !on; p.typeLabel = on ? '站所通知' : '包裹退回';
+  p.request = p.request.replace(/^(包裹退回倉庫|站所通知無法送達)/, on ? '站所通知無法送達' : '包裹退回倉庫');
+  p.sourceKey = p.sourceKey.replace(/^(return|call)\|/, on ? 'call|' : 'return|');
+}
+function setAllCall(on){ PREVIEW.forEach(p => { if(p.ret || p.type === '配送異常') setPvCall(p, on); }); renderPreview(); }
+function applyCallRow(c, p){
+  const tr = p.ret ? p.ret.tracking : (String(p.request).match(/(?<!\d)\d{10}(?!\d)/g) || []).find(n => findTrack(n)) || callTracking(c);
+  if(c.closed){ c.closed = false; addLog(c, '站所又通知，案件重新開啟'); }
+  if((c.calls||[]).some(q => q.date === p.receivedAt && q.tracking === tr)) return;   // 同一天同一件已經記過
+  addCall(c, {date:p.receivedAt, hold:p.call.hold, reason:p.call.reason, tracking:tr});
 }
 function setRetPid(pid){ PREVIEW.forEach(p => { if(p.ret && !p.order) p.createPid = pid; }); renderPreview(); }
 
@@ -1940,6 +1958,7 @@ function parsePaste(){
   if(!recs.length) return toast('沒有解析到訂單編號／電話／地址');
   const date = $('pasteDate').value || today();
   PREVIEW = recs.map(r => recToPreview(r, {source:'line', date, refYear:+date.slice(0,4)}));
+  PREVIEW.forEach(p => { if(p.type === '配送異常' && /站所.{0,4}(通知|來電)|物流.{0,4}(通知|來電)/.test(p.request)) setPvCall(p, true); });
   markPreviewDupes(); renderPreview();
 }
 async function importReqExcel(files){
@@ -1973,8 +1992,8 @@ function renderPreview(){
   const ok = PREVIEW.filter(p=>p.order).length;
   $('pvInfo').textContent = `共 ${PREVIEW.length} 筆，對到主檔 ${ok} 筆` + (PREVIEW.length-ok ? `，⚠ ${PREVIEW.length-ok} 筆找不到` : '');
   const lost = PREVIEW.filter(p => p.ret && !p.order);
-  $('pvRet').innerHTML = !PREVIEW.some(p => p.ret) ? '' : `<div class="hint">📦 讀成<b>物流退回的包裹</b>：請核對託運單號和退回日，建立後後續處理是「待決定」，等廠商決定重寄或歸倉。${lost.length ? `<br>⚠ ${lost.length} 筆主檔找不到，請選要放到哪個專案：<select onchange="setRetPid(this.value)"><option value="">（請選擇）</option>${DB.projects.map(pp=>`<option value="${pp.id}" ${lost.every(p=>p.createPid===pp.id)?'selected':''}>${esc(pp.name)}${pp.kind==='daily'?'（日常）':''}</option>`).join('')}</select>` : ''}</div>`;
-  let h = `<tr><th><input type="checkbox" checked onchange="PREVIEW.forEach(p=>p.chk=this.checked);renderPreview()"></th><th>${PREVIEW.some(p=>p.ret)?'退回日':'通知日'}</th><th>訂單 / 主檔</th><th>類型</th><th>需求</th><th>新地址 / 新電話</th><th>責任</th><th>預設任務 / 手寫註記</th><th>動作</th></tr>`;
+  $('pvRet').innerHTML = !PREVIEW.some(p => p.ret) ? '' : `<div class="hint">這些包裹現在在哪裡？<span class="row" style="margin:6px 0">${[[false,'📦 已經退回倉庫'],[true,'📞 只是站所通知，還沒回來']].map(([v,t]) => `<button class="b ${PREVIEW.filter(p=>p.ret).every(p=>!!p.call===v)?'p':''}" onclick="setAllCall(${v})">${t}</button>`).join('')}<span class="mute">整批一起選，下面也可以一筆一筆改</span></span>${PREVIEW.some(p=>p.ret&&!p.call)?'📦 請核對託運單號和退回日，建立後後續處理是「待決定」，等廠商決定重寄或歸倉。':'📞 不會登記退回，會記成物流來電，列在案件總覽上方追蹤。'}${lost.length ? `<br>⚠ ${lost.length} 筆主檔找不到，請選要放到哪個專案：<select onchange="setRetPid(this.value)"><option value="">（請選擇）</option>${DB.projects.map(pp=>`<option value="${pp.id}" ${lost.every(p=>p.createPid===pp.id)?'selected':''}>${esc(pp.name)}${pp.kind==='daily'?'（日常）':''}</option>`).join('')}</select>` : ''}</div>`;
+  let h = `<tr><th><input type="checkbox" checked onchange="PREVIEW.forEach(p=>p.chk=this.checked);renderPreview()"></th><th>${PREVIEW.some(p=>p.ret&&!p.call)?(PREVIEW.some(p=>p.ret&&p.call)?'退回／通知日':'退回日'):'通知日'}</th><th>訂單 / 主檔</th><th>類型</th><th>需求</th><th>新地址 / 新電話</th><th>責任</th><th>預設任務 / 手寫註記</th><th>動作</th></tr>`;
   PREVIEW.forEach((p, i) => {
     const o = p.order;
     const n = p.notes;
@@ -1997,7 +2016,7 @@ function renderPreview(){
       <td><div class="req">${esc(p.request)}</div></td>
       <td>${p.newAddress?`<div>➜ ${esc(p.newAddress)}</div>`:''}${p.newPhone?`<div>☎ ${esc(p.newPhone)}</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].resp=this.value">${RESPS.map(t=>`<option ${t===p.resp?'selected':''}>${t}</option>`).join('')}</select></td>
-      <td>${p.ret?`<label><input type="checkbox" ${p.back?'checked':''} onchange="PREVIEW[${i}].back=this.checked"> 📦 包裹已退回倉庫</label><div class="mute">${esc(p.ret.contents)}</div>`:''}${taskKindsFor(p.type, p.request, p.orderNo).map(k=>`<span class="tag tk">${k}</span>`).join('') || '<span class="mute">—</span>'}${['改地址','改電話'].includes(p.type) && packageInWarehouse(p.orderNo) ? '<div class="infoline">包裹已退回倉 → 用新資料再寄出</div>' : ''}${nt.length?`<div class="mute" style="margin-top:3px">📝 ${esc(nt.join('｜'))}</div>`:''}</td>
+      <td>${p.ret||p.type==='配送異常'?`<select onchange="setPvCall(PREVIEW[${i}],this.value==='1');renderPreview()"><option value="" ${p.call?'':'selected'}>${p.ret?'📦 包裹已退回倉庫':'只記案件'}</option><option value="1" ${p.call?'selected':''}>📞 站所通知，還沒回來</option></select>${p.call?`<label class="f">原因<select onchange="PREVIEW[${i}].call.reason=this.value">${CALL_REASONS.map(r=>`<option ${r===p.call.reason?'selected':''}>${r}</option>`).join('')}</select></label><label class="f">保留到（不知道就空著）<input type="date" value="${esc(p.call.hold)}" onchange="PREVIEW[${i}].call.hold=this.value"></label>`:''}`:''}${p.ret?`<div class="mute">${esc(p.ret.contents)}</div>`:''}${taskKindsFor(p.type, p.request, p.orderNo).map(k=>`<span class="tag tk">${k}</span>`).join('') || '<span class="mute">—</span>'}${['改地址','改電話'].includes(p.type) && packageInWarehouse(p.orderNo) ? '<div class="infoline">包裹已退回倉 → 用新資料再寄出</div>' : ''}${nt.length?`<div class="mute" style="margin-top:3px">📝 ${esc(nt.join('｜'))}</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].touched=true;PREVIEW[${i}].action=this.value;PREVIEW[${i}].chk=this.value!=='skip';renderPreview()">
         <option value="new" ${p.action==='new'?'selected':''}>新增案件</option>
         ${p.existing.length||p.batchOf?`<option value="merge" ${p.action==='merge'?'selected':''}>併入既有案件</option>`:''}
@@ -2040,7 +2059,9 @@ function commitPreview(){
   if(!list.length) return toast('沒有勾選');
   const noPid = list.filter(p => p.ret && !p.order && p.action === 'new' && !p.createPid);
   if(noPid.length) return alert(`${noPid.length} 筆在主檔找不到，請先在表格上方選「要放到哪個專案」：\n` + noPid.map(p => `${p.orderNo||'（無單號）'} ${p.reqName}`).join('\n'));
-  if(list.some(p => p.ret && !p.receivedAt)) return alert('有包裹沒填退回日，請先填好。');
+  if(list.some(p => p.ret && !p.receivedAt)) return alert('有包裹沒填日期，請先填好。');
+  if(list.some(p => isCallRow(p) && !p.receivedAt)) return alert('站所通知要填通知日，請先填好。');
+  if(list.some(p => isCallRow(p) && p.call.hold && p.call.hold < p.receivedAt)) return alert('「保留到」比通知日還早，請確認。');
   const {nNew, nMerge, notAdded} = commitList(list);
   saveMain(); clearPreview(); $('pasteTxt').value = '';
   if(notAdded.length) alert(`有 ${notAdded.length} 筆已經補寄過，沒有再加寄出任務：\n\n${notAdded.slice(0,15).join('\n')}`);
@@ -2060,6 +2081,7 @@ function commitList(list){
       if(p.newPhone) updCaseSilent(c, 'newPhone', p.newPhone);
       if(p.ret && p.back){ applyReturn(c, p); if(c.newAddress || c.newPhone) ensureReship(c, true, '已有新地址/電話，包裹退回倉'); }
       { const m = mergeTasks(c, p.type, p.request); if(m) notAdded.push(`${c.orderNo}：${m}`); }
+      if(isCallRow(p)) applyCallRow(c, p);
       applyNotesToCase(c, p.notes);
       if(p.deliveryNote) c.tasks.forEach(t => { if(KINDS[t.kind].out && ['待安排','已建單'].includes(t.state) && !t.remark) t.remark = p.deliveryNote; });
       c.sourceKey = c.sourceKey ? c.sourceKey : p.sourceKey;
@@ -2079,6 +2101,7 @@ function commitList(list){
       const c = makeCase({pid:p.pid, orderNo:p.orderNo, type:p.type, typeLabel:p.typeLabel, resp:p.resp, receivedAt:p.receivedAt, request:p.request, reqName:p.reqName, reqPhone:p.reqPhone, newPhone:p.newPhone||'', newAddress:p.newAddress||'', source:p.source, sourceFile:p.file||'', sourceKey:p.sourceKey, warnings:p.warns.slice()});
       if(p.ret && p.back) applyReturn(c, p);
       if(p.ret && p.order && !p.order.tracking && p.ret.tracking){ p.order.tracking = p.ret.tracking; rebuildIndex(); saveOrders(p.pid); }
+      if(isCallRow(p)) applyCallRow(c, p);
       applyNotesToCase(c, p.notes);
       if(p.deliveryNote) c.tasks.forEach(t => { if(KINDS[t.kind].out && !t.remark) t.remark = p.deliveryNote; });
       DB.cases.push(c); p.caseId = c.id; if(p.batchOf && !p.batchOf.caseId) p.batchOf.caseId = c.id; nNew++;
