@@ -60,7 +60,7 @@ table.t tr.sel td{background:#eef4ff}
 .st-已取消{background:#eee;color:#888;text-decoration:line-through}
 .ty{background:#f0f2f5;color:#444}
 .ty-換貨{background:#e8f0fe;color:#1f4fb3}.ty-商品錯誤{background:#ffebe9;color:#a40e26}.ty-缺件補寄{background:#fff1e5;color:#953800}
-.ty-收回{background:#fbefff;color:#6639ba}.ty-改地址,.ty-改電話{background:#ddf4ff;color:#0a3069}.ty-再寄一次{background:#fff8c5;color:#7d4e00}.ty-配送異常{background:#ffe2e0;color:#82071e}
+.cwBox{border:2px solid #cf222e;background:#fff8f7}.cwBox table.t th{position:static}.ty-收回{background:#fbefff;color:#6639ba}.ty-改地址,.ty-改電話{background:#ddf4ff;color:#0a3069}.ty-再寄一次{background:#fff8c5;color:#7d4e00}.ty-配送異常{background:#ffe2e0;color:#82071e}
 .tk{border:1px solid var(--line);background:#fafbfc;color:#333}
 .tk.done{border-color:#aceebb;background:var(--ok-soft);color:var(--ok)}
 .tk.bad{border-color:#ffcecb;background:var(--bad-soft);color:var(--bad)}
@@ -175,6 +175,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
     </div>
     <div id="respStats" style="display:none;margin-top:10px"></div>
   </div>
+  <div id="cwCases"></div>
   <div id="callBox"></div>
   <div id="stashBox"></div>
   <div class="tw"><table class="t" id="caseTbl"></table></div>
@@ -182,12 +183,13 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <!-- ============ 新增案件 ============ -->
 <section id="s-add">
+  <div id="cwAdd"></div>
   <div class="card">
-    <h3>① 貼上客戶 LINE 文字，或 Excel 退回表格</h3>
-    <div class="hint">直接把客戶 LINE 傳來的內容整段貼上，不用先貼到 Excel。<br>
+    <h3>① 貼上客戶 LINE 文字、Excel 退回表格，或站所來電</h3>
+    <div class="hint">📞 <b>接到站所電話</b>：只要打「<b>託運單號　原因</b>」，一行一件，例：<code>3500000000 收件人聯繫不上</code>。會自動接上訂單；接不上的會留下來提醒你補託運資料。<br>直接把客戶 LINE 傳來的內容整段貼上，不用先貼到 Excel。<br>
       會依 <code>{換貨}</code> <code>{商品錯誤}</code> <code>{改地址}</code>… 分類，每個「訂單編號」為一筆；客戶沒寫標籤、只給「單號／地址／姓名／電話」一行一項也可以（單號也可以給託運單號）；自動用訂單編號對出貨主檔帶出 單序／地址／原託運單號／商品內容。<br>
       📦 <b>物流退回的包裹</b>：在 Excel 把那幾列選起來複製（最好連標題列一起），直接貼在這裡按「解析」，會一次建好「已退回倉庫」的案件。<br>
-      📞 <b>只是站所打電話通知、包裹還沒回來</b>：一樣貼上按「解析」，再到下面選「📞 站所通知」。</div>
+      貼的是 Excel 表格、但包裹還沒回來：按「解析」後，在下面選「📞 只是站所通知，還沒回來」。</div>
     <textarea id="pasteTxt" rows="10" placeholder="{換貨}&#10;訂單編號：A0000000001&#10;姓名：王小明&#10;電話：0912000000&#10;需求：T-shirt 【黑】 L號更改為XL號"></textarea>
     <div class="row" style="margin-top:8px">
       <label class="mute">客戶通知日期／包裹退回日期 <input type="date" id="pasteDate"></label>
@@ -416,7 +418,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-31-001';
+const VERSION = 'v2026-12-31-002';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
@@ -1087,10 +1089,10 @@ const GUIDES = [
     ['ret','#rsGo','按「<b>建立</b>」，會登記「已收回」，物流來電也一起收掉。'],
     ['sg','#sgInTbl','商品還能賣的，在這裡匯出入庫檔加回庫存；瑕疵品按「標記不需入庫」。']]},
   {id:'call', t:'📞 物流打電話來', d:'聯繫不上、地址有誤、拒收', s:[
-    ['add','#manOrder','在這裡輸入<b>訂單編號或託運單號</b>。'],
-    ['add','#manType','類型選「<b>配送異常</b>」，按「新增並開啟」。'],
-    ['','','右邊會打開案件：填<b>原因</b>和<b>保留到哪天</b>，按「儲存來電紀錄」。'],
-    ['','','按「<b>複製給廠商的 LINE 文字</b>」，貼給廠商。我們不直接打給客人。'],
+    ['add','#pasteTxt','只打「<b>託運單號　原因</b>」，一行一件，按「解析」。例：3500000000 收件人聯繫不上'],
+    ['add','#previewCard,#pasteTxt','下面會自動接上訂單。站所有說<b>保留到哪天</b>就填，再按「建立勾選的案件」。'],
+    ['add','#cwAdd,#pasteTxt','<b>接不上的</b>會列在最上面：匯入那批的託運資料，就會自動接上。'],
+    ['cases','#callBox','到案件總覽<b>點那一列</b>打開案件，按「<b>複製給廠商的 LINE 文字</b>」，貼給廠商。我們不直接打給客人。'],
     ['cases','#callBox','還沒處理完的都會列在案件總覽上方，廠商回覆後<b>點那一列</b>選回覆結果。沒有列出來＝目前沒有要追的。']]},
   {id:'line', t:'📝 廠商說要換貨、補寄、改地址', d:'LINE 傳來的文字，或退回表格', s:[
     ['add','#pasteTxt','把 LINE 文字<b>整段貼上</b>，Excel 就連標題列一起複製貼上。'],
@@ -1780,7 +1782,7 @@ function recToPreview(rec, ctx){
     const t2 = suggestType(desc, desc);
     type = t2 !== '其他' ? t2 : (rec.newAddress || rec.addrGiven) ? '改地址' : rec.newPhone ? '改電話' : '其他';
   }
-  let f = rec.orderNo ? findOrder(rec.orderNo, CUR, orderWho(null, {name:rec.reqName, phone:rec.reqPhone})) : null;
+  let f = rec.orderNo ? findOrder(rec.orderNo, ctx.pid || CUR, orderWho(null, {name:rec.reqName, phone:rec.reqPhone})) : null;
   const warns = [], infos = [];
   if(!f && rec.reqPhone){
     const hits = searchOrders(rec.reqPhone.split('/')[0]).filter(h => h.order.phone && rec.reqPhone.split('/').includes(h.order.phone));
@@ -1923,7 +1925,7 @@ function applyReturn(c, p){
   addLog(c, `${md(p.receivedAt)} 包裹退回倉庫${tr ? `（${tr}）` : ''}`);
 }
 /* 站所電話通知、包裹還沒回來（v2026-12-31-001）：不登記退回，記成一筆物流來電 */
-function callReason(s){ s = s || ''; return /拒收/.test(s) ? '收件人拒收' : /地址|查無/.test(s) ? '地址有誤' : /聯繫不上|聯絡不上|聯絡不到|電聯|電話(少|錯|有誤|可能|空號|不通)|無人|不在/.test(s) ? '聯繫不上收件人' : /改時間|改期|改日/.test(s) ? '客人要求改時間' : '其他'; }
+function callReason(s){ s = s || ''; return /拒收/.test(s) ? '收件人拒收' : /地址|查無/.test(s) ? '地址有誤' : /[聯連](繫|絡|系)不|電聯|電話.{0,3}(少|錯|有誤|可能|空號|不通|關機|沒|未|不)|空號|關機|[沒未不]接|無人|不在/.test(s) ? '聯繫不上收件人' : /改時間|改期|改日/.test(s) ? '客人要求改時間' : '其他'; }
 const isCallRow = p => !!p.call && (!!p.ret || p.type === '配送異常');
 function setPvCall(p, on){
   p.call = on ? (p.call || {reason:callReason(p.ret ? p.ret.reason : p.request), hold:''}) : null;
@@ -1934,16 +1936,65 @@ function setPvCall(p, on){
 }
 function setAllCall(on){ PREVIEW.forEach(p => { if(p.ret || p.type === '配送異常') setPvCall(p, on); }); renderPreview(); }
 function applyCallRow(c, p){
-  const tr = p.ret ? p.ret.tracking : (String(p.request).match(/(?<!\d)\d{10}(?!\d)/g) || []).find(n => findTrack(n)) || callTracking(c);
+  const tr = p.ret ? p.ret.tracking : p.callNo || (String(p.request).match(/(?<!\d)\d{10}(?!\d)/g) || []).find(n => findTrack(n)) || callTracking(c);
   if(c.closed){ c.closed = false; addLog(c, '站所又通知，案件重新開啟'); }
   if((c.calls||[]).some(q => q.date === p.receivedAt && q.tracking === tr)) return;   // 同一天同一件已經記過
   addCall(c, {date:p.receivedAt, hold:p.call.hold, reason:p.call.reason, tracking:tr});
 }
+/* 站所來電快速登記（v2026-12-31-002）：一行「託運單號 原因」。對不到訂單的存在 RS.calls（跟待查清單同一份，備份也會帶到），匯入託運資料後自動對上 */
+const CALL_RE = /[聯連][繫絡系]|電聯|電話|地址|拒收|查無|不在|無人|關機|空號|站所|無法|改時間|改期|改日|[沒未不]接|保留/, NOT_CALL = /改地址|改電話|更改|更正|更新|換貨|換成|補寄|重寄|再寄|收回|已退回|(市|縣).{0,8}(區|鄉|鎮|市)/;
+/** 把「單號 原因」的行挑出來；其他行照原本的方式讀。夾在客戶文字中間的行不挑（上一行要是空白或也是來電） */
+function splitCalls(txt){
+  const calls = [], rest = []; let open = true;
+  for(const ln of String(txt||'').split(/\r?\n/)){
+    const t = ln.trim(), m = open && !/\t.*\t/.test(t) && t.match(/^((?:\d{3}[ \-－]\d{3}[ \-－]\d{4}(?!\d))|(?:\d[\d\-－]{8,}\d)|(?:[A-Za-z]\d{7,11}))[\s,，:：、]*(\D.*)$/), no = m && cleanNo(m[1]);
+    if(m && !/^0/.test(no) && CALL_RE.test(m[2]) && !NOT_CALL.test(m[2])){ calls.push({no, reason:m[2].trim()}); continue; }
+    open = !t; rest.push(ln);
+  }
+  return {calls, rest:rest.join('\n')};
+}
+const callHit = no => { const t = findTrack(no); if(t) return t; const f = IDX.order[no] && findOrder(no); return f ? {pid:f.pid, orderNo:f.order.orderNo, leg:'orig'} : null; };
+function callToPreview(x, date){
+  const t = callHit(x.no), p = recToPreview({typeLabel:'配送異常', orderNo:t.orderNo, reqName:'', reqPhone:'', newPhone:'', newAddress:'', addrGiven:'', desc:[`站所通知無法送達（託運單 ${x.no}）：${x.reason}`], notes:[], raw:[]}, {source:'line', file:'call' + date, date, pid:t.pid, refYear:+date.slice(0,4)});
+  p.file = ''; p.callNo = x.no; setPvCall(p, true); p.call.reason = callReason(x.reason);
+  if(['ret','back'].includes(t.leg)) p.warns.push(`${x.no} 是${LEG_NAME[t.leg]}，請確認站所講的是哪一件`);
+  return p;
+}
+/** 新竹 10 碼單號最後一碼是檢查碼：不對＝多半抄錯 */
+const badHct = no => /^3\d{9}$/.test(no) && +no.slice(0,9) % 7 !== +no[9];
+const cwList = () => (RS.calls || []);
+function cwAdd(list, date){ return rsUpdate(S => { S.calls = S.calls || []; for(const x of list){ const e = S.calls.find(c => c.no === x.no); if(e) Object.assign(e, {reason:x.reason, date}); else S.calls.push({id:uid(), no:x.no, reason:x.reason, date}); } }); }
+function cwDrop(nos){ return rsUpdate(S => { S.calls = (S.calls || []).filter(c => !nos.includes(c.no)); }); }
+function renderCw(){
+  const L = cwList(), hit = L.filter(c => callHit(c.no)), miss = L.filter(c => !callHit(c.no));
+  const row = c => `<tr><td>${md(c.date)}</td><td><b>${esc(c.no)}</b>${badHct(c.no) ? '<div class="warnline">⚠ 號碼可能抄錯（檢查碼不對），請再跟站所核對</div>' : ''}</td><td>${esc(c.reason)}</td><td><button class="b s d" onclick="cwDel('${c.id}')">刪除</button></td></tr>`;
+  const h = !L.length ? '' : `<div class="card cwBox">${miss.length ? `<h3>⚠ 有 ${miss.length} 件站所來電接不上訂單，請提供託運資料</h3><div class="hint">請匯入那一批的託運單檔（例：新竹物流查詢單號），匯入後會自動接上。不是我們出的貨或打錯號碼，就按「刪除」。</div>
+    <table class="t"><tr><th>通知日</th><th>託運單號</th><th>原因</th><th></th></tr>${miss.map(row).join('')}</table>
+    <div class="row" style="margin-top:8px"><button class="b p" onclick="cwImport()">📂 去匯入託運資料</button></div>` : ''}${hit.length ? `<h3 ${miss.length ? 'style="margin-top:12px"' : ''}>✅ ${hit.length} 件來電現在接得上訂單了</h3><div class="mute">${hit.map(c => esc(`${c.no} ${c.reason}`)).join('<br>')}</div><div class="row" style="margin-top:8px"><button class="b p" onclick="cwUse()">帶入，確認後建立</button></div>` : ''}</div>`;
+  $('cwCases').innerHTML = h; $('cwAdd').innerHTML = h;
+}
+function cwImport(){ gotoTab('proj'); $('impProj').closest('.card').scrollIntoView({behavior:'smooth', block:'center'}); }
+function cwDel(id){ const c = cwList().find(x => x.id === id); if(c && confirm(`刪除這筆來電？\n${c.no} ${c.reason}`)) cwDrop([c.no]); }
+function cwUse(){ const L = cwList().filter(c => callHit(c.no)); if(!L.length) return; gotoTab('add'); PREVIEW = L.map(c => callToPreview(c, c.date)); markPreviewDupes(); renderPreview(); }
 function setRetPid(pid){ PREVIEW.forEach(p => { if(p.ret && !p.order) p.createPid = pid; }); renderPreview(); }
 
 function parsePaste(){
-  const txt = $('pasteTxt').value;
-  if(!txt.trim()) return toast('請先貼上文字');
+  const raw = $('pasteTxt').value, {calls, rest:txt} = splitCalls(raw);
+  if(!raw.trim()) return toast('請先貼上文字');
+  if(calls.length) return parseCalls(calls, txt);
+  parseRest(txt);
+}
+/** 有站所來電：接得上的進預覽，接不上的存起來提醒；其他文字照原本的讀法，一起列出來 */
+async function parseCalls(calls, rest){
+  const date = $('pasteDate').value || today(), hit = calls.filter(x => callHit(x.no)), miss = calls.filter(x => !callHit(x.no));
+  clearPreview(); if(rest.trim()) parseRest(rest);
+  PREVIEW = PREVIEW.concat(hit.map(x => callToPreview(x, date)));
+  if(PREVIEW.length){ markPreviewDupes(); renderPreview(); }
+  if(!miss.length) return;
+  await cwAdd(miss, date); if(!PREVIEW.length){ $('pasteTxt').value = ''; $('cwAdd').scrollIntoView({behavior:'smooth', block:'start'}); }
+  toast(`有 ${miss.length} 件接不上訂單，已記在上面的提醒清單：\n${miss.map(x => x.no).join('、')}\n請提供（匯入）託運資料`, 7000);
+}
+function parseRest(txt){
   if(!DB.projects.length) return toast('請先建立專案並匯入出貨主檔');
   const table = txt.split(/\r?\n/).some(l => KEY_RE.test(l.trim())) ? null : parseReturnTable(txt);
   if(table){
@@ -2063,6 +2114,7 @@ function commitPreview(){
   if(list.some(p => isCallRow(p) && !p.receivedAt)) return alert('站所通知要填通知日，請先填好。');
   if(list.some(p => isCallRow(p) && p.call.hold && p.call.hold < p.receivedAt)) return alert('「保留到」比通知日還早，請確認。');
   const {nNew, nMerge, notAdded} = commitList(list);
+  { const nos = list.map(p => p.callNo).filter(Boolean); if(cwList().some(c => nos.includes(c.no))) cwDrop(nos); }
   saveMain(); clearPreview(); $('pasteTxt').value = '';
   if(notAdded.length) alert(`有 ${notAdded.length} 筆已經補寄過，沒有再加寄出任務：\n\n${notAdded.slice(0,15).join('\n')}`);
   toast(`已建立 ${nNew} 筆${nMerge?`、併入 ${nMerge} 筆`:''}`);
@@ -2253,6 +2305,7 @@ async function importMaster(files){
   if(diffs.length) out.push(`\n⚠ ${diffs.length} 筆收件資訊與既有資料不同，已以「這次匯入的檔案」為準（舊值保留在訂單歷程）：\n` + diffs.slice(0,30).join('\n') + (diffs.length>30?`\n…其餘 ${diffs.length-30} 筆`:''));
   if(reship.length) out.push(`\nℹ ${reship.length} 筆是同訂單的另一筆託運單（補寄/重寄），未覆蓋原始出貨，已記入訂單歷程；要回填到案件請用「待出貨 → 回填託運單號」：\n` + reship.join('\n'));
   { const n = RS.rows.filter(r => rsEval(r).k !== 'wait' && r.waited).length; if(n) out.push(`\n📥 退回登記的待查清單有 ${n} 件對到了，請到「退回登記」確認後建立`); }
+  { const n = cwList().filter(c => callHit(c.no)).length; if(n) out.push(`\n📞 有 ${n} 件站所來電接得上訂單了，請到「新增案件」按「帶入，確認後建立」`); }
   $('impOut').style.display = 'block'; $('impOut').textContent = out.join('\n');
   renderAll();
 }
@@ -2378,13 +2431,13 @@ async function restoreBackup(file){
   if(data.app !== 'ezfun-aftersales') return alert('不是本工具的備份檔');
   const mode = prompt(`備份時間：${data.exportedAt}\n專案 ${data.main.projects.length} 個、案件 ${data.main.cases.length} 筆\n\n輸入 1 = 整個取代目前資料\n輸入 2 = 合併（同 ID 以備份檔為準）`, '2');
   if(mode === '1'){
-    DB = Object.assign(DB, data.main); ORDERS = data.orders || {}; clearTimeout(_saveT); await saveForce(); await rsUpdate(S => { S.rows = (data.retscan||{}).rows || []; });
+    DB = Object.assign(DB, data.main); ORDERS = data.orders || {}; clearTimeout(_saveT); await saveForce(); await rsUpdate(S => { S.rows = (data.retscan||{}).rows || []; S.calls = (data.retscan||{}).calls || []; });
   } else if(mode === '2'){
     for(const p of data.main.projects){ const i = DB.projects.findIndex(x=>x.id===p.id); if(i>=0) DB.projects[i] = p; else DB.projects.push(p); }
     for(const c of data.main.cases){ const i = DB.cases.findIndex(x=>x.id===c.id); if(i>=0) DB.cases[i] = c; else DB.cases.push(c); }
     for(const pid in data.orders) ORDERS[pid] = Object.assign(ORDERS[pid]||{}, data.orders[pid]);
   } else return;
-  if(mode === '2'){ for(const pid in ORDERS) await saveOrders(pid); await rsUpdate(S => { for(const r of (data.retscan||{}).rows || []) if(!S.rows.some(x => x.id === r.id || x.no === r.no)) S.rows.push(r); }); }
+  if(mode === '2'){ for(const pid in ORDERS) await saveOrders(pid); await rsUpdate(S => { for(const r of (data.retscan||{}).rows || []) if(!S.rows.some(x => x.id === r.id || x.no === r.no)) S.rows.push(r); for(const r of (data.retscan||{}).calls || []) if(!(S.calls = S.calls || []).some(x => x.no === r.no)) S.calls.push(r); }); }
   rebuildIndex(); saveMain(); renderAll(); toast('還原完成');
 }
 
@@ -2744,7 +2797,7 @@ function rsKind(r, e){
   if(e.k === 'back') return `<div><button class="b s" onclick="rsAs('${r.id}','old')">其實是客人寄回的舊品</button></div>`;
   return '';
 }
-function renderRet(){
+function renderRet(){ renderCw();
   if(!$('rsOk')) return;
   const L = RS.rows.map(r => ({r, e:rsEval(r)})), ok = L.filter(x => x.e.k !== 'wait'), wait = L.filter(x => x.e.k === 'wait'), asks = ok.filter(x => x.e.k === 'ask').length, go = ok.filter(x => !['done','ask'].includes(x.e.k));
   $('retBadge').innerHTML = RS.rows.length ? ` <span class="tag" style="background:var(--warn-soft);color:var(--warn)">${RS.rows.length}</span>` : '';
