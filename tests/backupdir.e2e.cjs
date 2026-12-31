@@ -1,0 +1,31 @@
+// 備份直接存到指定資料夾。用 localhost（安全環境）＋瀏覽器內建的私有資料夾當假資料夾。執行：node tests/backupdir.e2e.cjs
+const {open, checker, fs, path} = require('../../order-batcher/tests/lib.cjs');
+(async () => {
+  const T = await open(), {ok, end} = checker(), html = fs.readFileSync(path.join(__dirname, '..', 'index.html'));
+  await T.ctx.route('http://localhost/**', r => r.fulfill({contentType:'text/html; charset=utf-8', body:html}));
+  const p = await T.ctx.newPage(), errs = [], dlg = [], dl = [], ev = (f, a) => p.evaluate(f, a), wait = n => p.waitForTimeout(n);
+  p.on('pageerror', e => errs.push(e.message)); p.on('dialog', d => { dlg.push(d.message()); d.accept(); }); p.on('download', d => dl.push(d.suggestedFilename()));
+  const boot = async () => { await p.goto('http://localhost/after-service/'); await p.waitForFunction(() => BASE.settings != null); await wait(400);
+    await ev(() => { window.picks = 0; window.showDirectoryPicker = async () => { picks++; if(window.cancelPick) throw new DOMException('x', 'AbortError'); return (await navigator.storage.getDirectory()).getDirectoryHandle(window.pickName || 'EZFUN備份', {create:true}); }; renderAll(); }); };
+  const files = () => ev(async () => { const out = []; try{ const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('EZFUN備份')).getDirectoryHandle('換補貨'); for await(const [n, h] of d.entries()) out.push([n, await (await h.getFile()).text()]); }catch(e){} return out; });
+  const btn = 'button:has-text("💾 下載備份")';
+  await boot(); await ev(() => { DB.projects.push({id:'P1', name:'測試', kind:'project', client:'測試', sender:'測試', createdAt:nowIso(), orderCount:0}); ORDERS.P1 = {}; saveMain(); createManualOrder('P1', {orderNo:'AA00000001', name:'甲', phone:'0911000001', address:'x', tracking:'3504340001', contents:'x'}); });
+  await p.click(btn); await p.click('dialog.ezbk button:has-text("取消")'); await wait(200); ok('取消：沒有備份、不算備份過', !(await files()).length && !dl.length && !await ev(() => DB.meta.lastBackupAt));
+  await ev(() => { window.cancelPick = true; }); await p.click(btn); await p.click('dialog.ezbk button:has-text("選資料夾")'); await wait(300); ok('選資料夾時按取消：不算備份過', !dl.length && !await ev(() => DB.meta.lastBackupAt)); await ev(() => { window.cancelPick = false; });
+  await p.click(btn); await p.click('dialog.ezbk button:has-text("選資料夾")'); await wait(700);
+  let f = await files(); ok('第一次選好就存進資料夾，沒有另外下載', f.length === 1 && /^換補貨案件備份_\d{8}_\d{4}\.json$/.test(f[0][0]) && !dl.length, f.map(x => x[0]));
+  const d = JSON.parse(f[0][1]); ok('內容完整，可還原', d.app === 'ezfun-aftersales' && d.main.projects.length === 1 && !!d.orders.P1.AA00000001 && !!d.retscan);
+  ok('記成已備份', await ev(() => !!DB.meta.lastBackupAt && !DB.meta.changes));
+  await boot(); await ev(() => createManualOrder('P1', {orderNo:'AA00000002', name:'乙', phone:'0911000002', address:'x', tracking:'3504340002', contents:'x'}));
+  await p.click(btn); await wait(700); f = await files(); ok('重新整理後按一下直接存，不再問', await ev(() => picks === 0) && f.some(x => /AA00000002/.test(x[1])) && !dl.length && !await p.locator('dialog.ezbk').count());
+  ok('畫面說存到哪裡', /EZFUN備份／換補貨/.test(await p.innerText('.ezbk-say')));
+  const n0 = f.length; await p.click(btn); await wait(500); await p.click(btn); await wait(500); ok('同一分鐘再備份：不蓋掉前一份', (await files()).length === n0 + 2, (await files()).map(x => x[0]));
+  await ev(() => { window.pickName = '別的資料夾'; }); await p.click('.ezbk-say button'); await wait(300); ok('選錯資料夾會提醒', dlg.some(m => /不是「EZFUN備份」/.test(m)));
+  await ev(() => { window.pickName = ''; }); await p.click('.ezbk-say button'); await wait(300);
+  await ev(async () => (await navigator.storage.getDirectory()).removeEntry('EZFUN備份', {recursive:true})); await p.click(btn); await wait(900);
+  ok('資料夾不見：說明原因並改用一般下載', dlg.some(m => /改用一般下載/.test(m) && /找不到這個資料夾/.test(m)) && dl.length === 1, {dlg, dl});
+  await ev(() => new Promise(res => { const q = indexedDB.deleteDatabase('ezfun_backup'); q.onsuccess = q.onerror = res; })); await boot(); dl.length = 0;
+  await p.click(btn); await p.click('dialog.ezbk button:has-text("照舊下載")'); await wait(500); await p.click(btn); await wait(500); ok('選「照舊下載」：以後不再問', dl.length === 2 && !await p.locator('dialog.ezbk').count(), dl);
+  const q = await T.as(); const [x] = await Promise.all([q.waitForEvent('download'), q.click(btn)]); ok('不能選資料夾的瀏覽器：照舊下載，不跳視窗', /備份_/.test(x.suggestedFilename()));
+  ok('沒有程式錯誤', !errs.length && !T.errs.length, [errs, T.errs]); end();
+})().catch(e => { console.log(e); process.exit(1); });
