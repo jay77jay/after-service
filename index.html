@@ -59,7 +59,7 @@ table.t tr.sel td{background:#eef4ff}
 .st-已完成,.st-已結案{background:var(--ok-soft);color:var(--ok)}
 .st-已取消{background:#eee;color:#888;text-decoration:line-through}
 .ty{background:#f0f2f5;color:#444}
-.ty-換貨{background:#e8f0fe;color:#1f4fb3}.ty-商品錯誤{background:#ffebe9;color:#a40e26}.ty-缺件補寄{background:#fff1e5;color:#953800}
+.ty-換貨{background:#e8f0fe;color:#1f4fb3}.ty-商品錯誤{background:#ffebe9;color:#a40e26}.ty-另外出貨{background:#dafbe1;color:#116329}.ty-缺件補寄{background:#fff1e5;color:#953800}
 .cwBox{border:2px solid #cf222e;background:#fff8f7}.cwBox table.t th{position:static}.ty-收回{background:#fbefff;color:#6639ba}.ty-改地址,.ty-改電話{background:#ddf4ff;color:#0a3069}.ty-再寄一次{background:#fff8c5;color:#7d4e00}.ty-配送異常{background:#ffe2e0;color:#82071e}
 .tk{border:1px solid var(--line);background:#fafbfc;color:#333}
 .tk.done{border-color:#aceebb;background:var(--ok-soft);color:var(--ok)}
@@ -188,6 +188,7 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
     <h3>① 貼上客戶 LINE 文字、Excel 退回表格，或站所來電</h3>
     <div class="hint">📞 <b>接到站所電話</b>：只要打「<b>託運單號　原因</b>」，一行一件，例：<code>3500000000 收件人聯繫不上</code>。會自動接上訂單；接不上的會留下來提醒你補託運資料。<br>直接把客戶 LINE 傳來的內容整段貼上，不用先貼到 Excel。<br>
       會依 <code>{換貨}</code> <code>{商品錯誤}</code> <code>{改地址}</code>… 分類，每個「訂單編號」為一筆；客戶沒寫標籤、只給「單號／地址／姓名／電話」一行一項也可以（單號也可以給託運單號）；自動用訂單編號對出貨主檔帶出 單序／地址／原託運單號／商品內容。<br>
+      🚗 <b>廠商請我們另外出一筆貨</b>（沒有訂單編號，例如 Lalamove）：LINE 原文整段貼上就可以，會讀出收件人、電話、地址、商品和 SKU。一個收件人貼一次。<br>
       📦 <b>物流退回的包裹</b>：在 Excel 把那幾列選起來複製（最好連標題列一起），直接貼在這裡按「解析」，會一次建好「已退回倉庫」的案件。<br>
       貼的是 Excel 表格、但包裹還沒回來：按「解析」後，在下面選「📞 只是站所通知，還沒回來」。</div>
     <textarea id="pasteTxt" rows="10" placeholder="{換貨}&#10;訂單編號：A0000000001&#10;姓名：王小明&#10;電話：0912000000&#10;需求：T-shirt 【黑】 L號更改為XL號"></textarea>
@@ -419,11 +420,11 @@ pre.out{background:#f6f8fa;padding:10px;border-radius:6px;white-space:pre-wrap;f
 
 <script>
 'use strict';
-const VERSION = 'v2026-12-31-004';
+const VERSION = 'v2026-12-31-005';
 document.getElementById('ver').textContent = VERSION;
 
 /* ================= 常數 ================= */
-const TYPES = ['換貨','商品錯誤','缺件補寄','收回','改地址','改電話','再寄一次','配送異常','資料不齊','退貨','其他'];
+const TYPES = ['換貨','商品錯誤','缺件補寄','收回','改地址','改電話','再寄一次','配送異常','資料不齊','退貨','另外出貨','其他'];
 const RESPS = ['未判定','倉庫作業疏失','品牌方/商品','消費者','物流'];
 const DEFAULT_RESOLUTIONS = ['再次寄出','更新資訊重新配送','歸倉','補寄','補寄＋收回','換貨（來回件）','收回','退款／取消訂單','換現金／折讓','已送達免處理','其他'];
 const RESOLUTIONS = () => (DB.settings.resolutions && DB.settings.resolutions.length ? DB.settings.resolutions : DEFAULT_RESOLUTIONS);
@@ -439,6 +440,7 @@ function caseResolution(c){
   else if(has('歸倉')) v = '歸倉';
   else if(has('來回件')) v = c.type === '換貨' ? '換貨（來回件）' : '補寄＋收回';
   else if(has('寄出') && has('收回')) v = c.type === '換貨' ? '換貨（來回件）' : '補寄＋收回';
+  else if(has('寄出') && c.type === '另外出貨') v = '另外出貨';
   else if(has('寄出')) v = ['配送異常','再寄一次','改地址','改電話'].includes(c.type) ? '再次寄出' : '補寄';
   else if(has('收回')) v = '收回';
   else if(has('通知站所')) v = '更新資訊重新配送';
@@ -460,7 +462,7 @@ const KINDS = {
   '通知站所':{states:['待處理','已完成'], done:['已完成'], bad:[]},
   '歸倉':    {states:['待處理','已歸倉'], done:['已歸倉'], bad:[]},
 };
-const TYPE_TASKS = {換貨:['來回件'],商品錯誤:['寄出'],缺件補寄:['寄出'],收回:['收回'],改地址:['通知站所'],改電話:['通知站所'],再寄一次:['寄出'],配送異常:[],資料不齊:['寄出'],退貨:['收回'],其他:[]};
+const TYPE_TASKS = {換貨:['來回件'],商品錯誤:['寄出'],缺件補寄:['寄出'],收回:['收回'],改地址:['通知站所'],改電話:['通知站所'],再寄一次:['寄出'],配送異常:[],資料不齊:['寄出'],退貨:['收回'],另外出貨:['寄出'],其他:[]};
 const ORIG_HEADERS = ['建單時間','發送人名稱','訂單號碼','欄1','收貨人','收貨人電話','收貨地址','十碼貨號','備註','件數','代收貨款','指配日期','站所回報','站所回報日期','欄2'];
 const HCT_HEADERS = ['單號','收件人姓名','收件人電話','收件人地址','備註','寄件人','訂單編號'];
 const OLD_SG_V1 = `商城訂單編號={orderNo}-{shipNo}
@@ -880,7 +882,8 @@ const pendingRet = c => (c.tasks||[]).some(t => (t.kind==='收回' && !['已收�
 function suggestType(label, desc){
   const l = label || '';
   let t = '其他';
-  if(/換貨|更換|換尺寸/.test(l)) t = '換貨';
+  if(/另外出貨/.test(l)) t = '另外出貨';
+  else if(/換貨|更換|換尺寸/.test(l)) t = '換貨';
   else if(/錯誤|寄錯/.test(l)) t = '商品錯誤';
   else if(/缺商品|缺件|漏寄|補寄|少寄|缺少/.test(l)) t = '缺件補寄';
   else if(/收回/.test(l)) t = '收回';
@@ -1105,6 +1108,11 @@ const GUIDES = [
     ['ship','#toObBtn','按「<b>傳到阿空出貨</b>」，核對商品和運費後送出。'],
     ['','','到<b>阿空</b>（同品項訂單批次整理）按「建立專案」，照平常出貨：撿貨、播種、託運單、出庫單都在那邊做。'],
     ['ship','#rtTbl','單號會自動傳回來。換貨的舊品在這裡追，<b>收到前都會留著</b>。']]},
+  {id:'extra', t:'🚗 廠商請我們另外出一筆貨', d:'沒有訂單編號，例如用 Lalamove 寄', s:[
+    ['add','#pasteTxt','把 LINE 原文<b>整段貼上</b>，按「<b>解析</b>」。一個收件人貼一次。'],
+    ['add','#previewCard,#pasteTxt','核對<b>電話、地址、件數、SKU</b>和要放的專案，按「<b>建立勾選的案件</b>」。'],
+    ['ship','#shipTbl','Lalamove 司機取走後，按那一筆的「<b>已叫車寄出</b>」，再通知客戶。不是 Lalamove 就照平常寄。'],
+    ['sg','#sgOutTbl','勾選這一筆，匯出 SG 出庫單<b>扣庫存</b>。']]},
   {id:'stop', t:'🛑 出現紅字「已補寄，勿重寄」', d:'這張單已經寄過一次了', s:[
     ['lookup','#lkQ','先用紅字裡的<b>單號</b>查，看寄出的是什麼、什麼時候寄的。'],
     ['','','寄過了、客人也收到：按「取消」，<b>不要再寄</b>。'],
@@ -1978,9 +1986,85 @@ function cwDel(id){ const c = cwList().find(x => x.id === id); if(c && confirm(`
 function cwUse(){ const L = cwList().filter(c => callHit(c.no)); if(!L.length) return; gotoTab('add'); PREVIEW = L.map(c => callToPreview(c, c.date)); markPreviewDupes(); renderPreview(); }
 function setRetPid(pid){ PREVIEW.forEach(p => { if(p.ret && !p.order) p.createPid = pid; }); renderPreview(); }
 
+/* ================= 廠商請我們另外出一筆貨（v2026-12-31-005） =================
+   LINE 原文直接貼：沒有訂單編號，有商品＋數量、收件人、電話、地址。只有真的像這種訊息才接手，其他照原本的讀法。 */
+const SHIP_RE = /另外.{0,14}(出貨|寄)|幫忙.{0,4}(出貨|寄)|協助出貨|運費到付|lala/i, SHIP_NO = /換貨|補寄|少寄|漏寄|寄錯|收回|退回|退貨|再寄|重寄|更換|改成|更改|瑕疵/;
+const SHIP_HI = /^@|不好意思|您好|你好|哈囉|請問|想問|先前|同事|幫忙|麻煩|謝謝|感謝|另外出貨|嗎\s*[?？]?$/, SHIP_WAY = /lala|快遞|到付|運費|通知|宅配|新竹|黑貓|自取/i;
+const SZ = '(?:[2-5]?XL|XXL|XS|S|M|L|F)', SHIP_SZ = new RegExp(`(?<![A-Za-z0-9])(${SZ})\\s*號?\\s*(?:[×xX*:]\\s*(\\d+)|(\\d+)\\s*件)`, 'gi');
+function parseShipReq(raw){
+  const L = String(raw).normalize('NFKC').split(/\r?\n/).map(x => x.trim()).filter(Boolean), txt = L.join('\n'), forced = /^\{\s*另外出貨\s*\}/m.test(txt);
+  if(/^訂單(編號|號碼)?\s*:/m.test(txt) || (!forced && (/^[{｛]/m.test(txt) || !SHIP_RE.test(txt) || SHIP_NO.test(txt)))) return null;
+  const NAME = /^(?:收件人姓名|收件人|收貨人|姓名)\s*:\s*(.*)$/, n = L.filter(x => NAME.test(x)).length; const hasNo = L.some(x => { const k = x.replace(/[\s:]/g,'').replace(/^(訂單|單號|編號|託運單號)/,''); return !/^0\d{8,9}$/.test(k.replace(/-/g,'')) && /^[A-Za-z0-9\-]{8,25}$/.test(k) && /\d{4}/.test(k); });   // 有訂單編號或託運單號：是原本那張單的事
+  if(!forced && hasNo) return null; if(n > 1) return {multi:n};
+  const q = {name:'', phone:'', address:'', items:[], left:[], req:[], total:0, way:[]}; let wantName = false, pend = [], last = '';
+  for(let t of L){
+    if(/^\{/.test(t)) continue;
+    let m = t.match(NAME); if(m){ q.name = m[1].replace(/\s+/g,''); wantName = !q.name; continue; }
+    if(wantName){ q.name = t; wantName = false; continue; }
+    const bare = t.replace(/^(收件人電話|聯絡電話|電話|手機)\s*:\s*/, '');
+    m = bare.match(/^0\d(?:[\s-]?\d){7,8}$/); if(m){ q.phone = [q.phone, m[0].replace(/\D/g,'')].filter(Boolean).join('/'); continue; }
+    m = t.match(/^(?:收件人地址|收件地址|地址)\s*:\s*(.+)$/); if(m || (/(市|縣).{0,8}(區|鄉|鎮|市)/.test(t) && /(路|街|道|巷|弄|號|村|里)/.test(t))){ q.address = m ? m[1] : t; continue; }
+    t = t.replace(/^(需求|商品|品項|備註|說明)\s*:\s*/, ''); q.req.push(t);
+    m = t.match(/共\s*(\d+)\s*件/); if(m){ q.total += +m[1]; t = t.replace(m[0], '').trim(); }
+    if(!t) continue;
+    const sz = [...t.matchAll(SHIP_SZ)], name = s => s.replace(/[\s:,，、+／/]+$/, '').trim();
+    if(sz.length){
+      const own = name(t.slice(0, sz[0].index)); if(own || pend.length) last = [...pend, own].filter(Boolean).join(' '); pend = [];
+      sz.forEach(x => q.items.push({name:last, size:x[1].toUpperCase(), qty:+(x[2]||x[3])}));
+      const tail = t.slice(sz[sz.length-1].index + sz[sz.length-1][0].length); if(SHIP_WAY.test(tail)) q.way.push(tail.replace(/^[\s,，、]+/, ''));
+      continue;
+    }
+    m = t.match(/^(.*?)\s*(?:[×*]|(?<![A-Za-z])[xX])\s*(\d+)\s*[件個條組]?$/); if(m && (m[1] || pend.length)){ last = [...pend, m[1]].filter(Boolean).join(' '); pend = []; q.items.push({name:last, size:'', qty:+m[2]}); continue; }
+    if(SHIP_WAY.test(t) && !/^@/.test(t)){ if(!SHIP_HI.test(t)) q.way.push(t); continue; }
+    if(!SHIP_HI.test(t)) pend.push(t);
+  }
+  q.left = pend; q.lala = /lala/i.test(txt);
+  if(!forced && !q.items.length && !n) return null;
+  return q.name || q.phone || q.address ? q : null;
+}
+const shipNm = s => String(s||'').normalize('NFKC').toLowerCase().replace(/^\s*\(\d+\)/, '').replace(/×/g, 'x').replace(/號\s*$/, '').replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
+/** 品名＋尺寸完全相同才算；同名對到不同 SKU 不猜。回傳 {sku, name, pids} */
+function shipSku(it){
+  const k = shipNm(it.name + it.size), hit = new Map(); if(!it.name) return null;
+  const add = (pid, sku, name) => { const h = hit.get(sku) || {sku, name, pids:new Set()}; h.pids.add(pid); hit.set(sku, h); };
+  DB.projects.forEach(P => {
+    (P.obIds||[]).forEach(id => { const x = OBPROJ.get(id); if(x) x.sku.forEach((v, nm) => { if(!v.bad && [nm, v.name].some(y => shipNm(y) === k)) add(P.id, v.sku, v.name); }); });
+    (P.skuMap||[]).forEach(v => { if([v.name, (v.en||'') + (v.size||'')].some(y => y && shipNm(y) === k)) add(P.id, v.sku, v.name || v.en); });
+  });
+  return hit.size === 1 ? [...hit.values()][0] : null;
+}
+async function shipToPreview(q){
+  if(q.multi) return alert(`這段有 ${q.multi} 個收件人，請一個收件人貼一次。`);
+  if(!DB.projects.length) return toast('請先建立專案或日常分類');
+  await obLoad();
+  const warns = [], infos = ['廠商請我們另外出貨：沒有訂單編號，會自動編一個'], hits = q.items.map(shipSku), sum = q.items.reduce((a, x) => a + x.qty, 0);
+  const contents = q.items.map(x => `${x.name}${x.size ? ' ' + x.size : ''}×${x.qty}`).join('、'), remark = [...new Set([q.lala ? 'Lalamove' : '', ...q.way])].filter(Boolean).join('；');
+  if(!q.name) warns.push('沒讀到收件人'); if(!q.phone) warns.push('沒讀到電話'); if(!q.address) warns.push('沒讀到地址');
+  if(!q.items.length) warns.push('沒讀到商品和數量，建立後請自己填'); if(q.items.some(x => !x.name)) warns.push('有數量沒讀到品名');
+  if(q.left.length) warns.push(`這幾行不確定是不是商品，請自己看：${q.left.join('／')}`);
+  if(q.total && q.total !== sum) warns.push(`件數不合：訊息寫共 ${q.total} 件，讀到 ${sum} 件`);
+  q.items.forEach((x, i) => { if(!hits[i] && x.name) warns.push(`找不到 SKU，建立後請自己填：${x.name} ${x.size}`); });
+  const all = hits.length && hits.every(Boolean) ? DB.projects.filter(P => hits.every(h => h.pids.has(P.id))).map(P => P.id) : [];
+  const old = q.phone ? searchOrders(q.phone.split('/')[0]).filter(h => h.order.phone && q.phone.split('/').includes(h.order.phone)) : [];
+  if(old.length) infos.push(`這個電話以前有訂單（${old.slice(0,3).map(h => h.order.orderNo).join('、')}），這次另開一筆，不會併進去`);
+  const date = $('pasteDate').value || today(), sourceKey = ['ship', q.name, q.phone, q.address, contents].join('|'), dup = DB.cases.find(c => c.sourceKey === sourceKey && !c.cancelled);
+  if(dup) warns.push(`一樣的內容 ${md(dup.receivedAt)} 已經建過（${dup.orderNo}），預設略過`);
+  PREVIEW = [{ship:{contents, remark, carrier:q.lala ? 'Lalamove' : '', items:q.items.map((x, i) => hits[i] ? `${hits[i].sku} ${x.qty} ${hits[i].name}` : '').filter(Boolean).join('\n')},
+    createPid: all.includes(CUR) ? CUR : all[0] || defaultDailyPid(), addrForNew:q.address, deliveryNote:'', chk:!dup, action:dup ? 'skip' : 'new', mergeId:'', pid:'', orderNo:'', order:null, type:'另外出貨', typeLabel:'', resp:'未判定',
+    request:q.req.join('\n'), reqName:q.name, reqPhone:q.phone, newPhone:'', newAddress:'', notes:interpretNotes([], null, +date.slice(0,4)), warns, infos, existing:[], sourceKey, source:'line', receivedAt:date}];
+  markPreviewDupes(); renderPreview();
+}
+/** Lalamove 不走新竹、也不走阿空：擋下來並說明 */
+function noLala(rows){
+  const L = rows.filter(({t}) => t.carrier === 'Lalamove'); if(!L.length) return rows;
+  alert(`這 ${L.length} 筆是 Lalamove，不用做託運單，已略過：\n${L.map(({c,t}) => `${c.orderNo} ${t.name}`).join('\n')}\n\n叫車寄出後，按那一筆的「已叫車寄出」。`);
+  return rows.filter(({t}) => t.carrier !== 'Lalamove');
+}
+function lalaSent(cid, tid){ if(!confirm('司機已經把貨取走了嗎？')) return; updTask(cid, tid, 'state', '已寄出'); renderAll(); toast('已寄出。記得通知客戶，並到「📦 SG 庫存」扣庫存', 6000); }
 function parsePaste(){
   const raw = $('pasteTxt').value, {calls, rest:txt} = splitCalls(raw);
   if(!raw.trim()) return toast('請先貼上文字');
+  const q = parseShipReq(raw); if(q) return shipToPreview(q);
   if(calls.length) return parseCalls(calls, txt);
   parseRest(txt);
 }
@@ -2037,11 +2121,11 @@ function markPreviewDupes(){
 }
 function clearPreview(){ PREVIEW = []; $('previewCard').style.display = 'none'; }
 /* 預覽的「已補寄」紅字；現在登記退回的就是補寄那件，就不用擋 */
-function previewStop(p){ const L = reshipStop(p.pid, p.orderNo, orderWho(p.order, {name:p.reqName, phone:p.reqPhone})); return L && p.ret && L[L.length-1].no === cleanNo(p.ret.tracking) ? null : L; }
+function previewStop(p){ if(p.ship) return null; const L = reshipStop(p.pid, p.orderNo, orderWho(p.order, {name:p.reqName, phone:p.reqPhone})); return L && p.ret && L[L.length-1].no === cleanNo(p.ret.tracking) ? null : L; }
 function renderPreview(){
   $('previewCard').style.display = 'block';
-  const ok = PREVIEW.filter(p=>p.order).length;
-  $('pvInfo').textContent = `共 ${PREVIEW.length} 筆，對到主檔 ${ok} 筆` + (PREVIEW.length-ok ? `，⚠ ${PREVIEW.length-ok} 筆找不到` : '');
+  const ok = PREVIEW.filter(p=>p.order||p.ship).length;
+  $('pvInfo').textContent = PREVIEW.length && PREVIEW.every(p=>p.ship) ? '另外出貨 1 筆，請核對電話、地址、件數、SKU' : `共 ${PREVIEW.length} 筆，對到主檔 ${ok} 筆` + (PREVIEW.length-ok ? `，⚠ ${PREVIEW.length-ok} 筆找不到` : '');
   const lost = PREVIEW.filter(p => p.ret && !p.order);
   $('pvRet').innerHTML = !PREVIEW.some(p => p.ret) ? '' : `<div class="hint">這些包裹現在在哪裡？<span class="row" style="margin:6px 0">${[[false,'📦 已經退回倉庫'],[true,'📞 只是站所通知，還沒回來']].map(([v,t]) => `<button class="b ${PREVIEW.filter(p=>p.ret).every(p=>!!p.call===v)?'p':''}" onclick="setAllCall(${v})">${t}</button>`).join('')}<span class="mute">整批一起選，下面也可以一筆一筆改</span></span>${PREVIEW.some(p=>p.ret&&!p.call)?'📦 請核對託運單號和退回日，建立後後續處理是「待決定」，等廠商決定重寄或歸倉。':'📞 不會登記退回，會記成物流來電，列在案件總覽上方追蹤。'}${lost.length ? `<br>⚠ ${lost.length} 筆主檔找不到，請選要放到哪個專案：<select onchange="setRetPid(this.value)"><option value="">（請選擇）</option>${DB.projects.map(pp=>`<option value="${pp.id}" ${lost.every(p=>p.createPid===pp.id)?'selected':''}>${esc(pp.name)}${pp.kind==='daily'?'（日常）':''}</option>`).join('')}</select>` : ''}</div>`;
   let h = `<tr><th><input type="checkbox" checked onchange="PREVIEW.forEach(p=>p.chk=this.checked);renderPreview()"></th><th>${PREVIEW.some(p=>p.ret&&!p.call)?(PREVIEW.some(p=>p.ret&&p.call)?'退回／通知日':'退回日'):'通知日'}</th><th>訂單 / 主檔</th><th>類型</th><th>需求</th><th>新地址 / 新電話</th><th>責任</th><th>預設任務 / 手寫註記</th><th>動作</th></tr>`;
@@ -2067,7 +2151,7 @@ function renderPreview(){
       <td><div class="req">${esc(p.request)}</div></td>
       <td>${p.newAddress?`<div>➜ ${esc(p.newAddress)}</div>`:''}${p.newPhone?`<div>☎ ${esc(p.newPhone)}</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].resp=this.value">${RESPS.map(t=>`<option ${t===p.resp?'selected':''}>${t}</option>`).join('')}</select></td>
-      <td>${p.ret||p.type==='配送異常'?`<select onchange="setPvCall(PREVIEW[${i}],this.value==='1');renderPreview()"><option value="" ${p.call?'':'selected'}>${p.ret?'📦 包裹已退回倉庫':'只記案件'}</option><option value="1" ${p.call?'selected':''}>📞 站所通知，還沒回來</option></select>${p.call?`<label class="f">原因<select onchange="PREVIEW[${i}].call.reason=this.value">${CALL_REASONS.map(r=>`<option ${r===p.call.reason?'selected':''}>${r}</option>`).join('')}</select></label><label class="f">保留到（不知道就空著）<input type="date" value="${esc(p.call.hold)}" onchange="PREVIEW[${i}].call.hold=this.value"></label>`:''}`:''}${p.ret?`<div class="mute">${esc(p.ret.contents)}</div>`:''}${taskKindsFor(p.type, p.request, p.orderNo).map(k=>`<span class="tag tk">${k}</span>`).join('') || '<span class="mute">—</span>'}${['改地址','改電話'].includes(p.type) && packageInWarehouse(p.orderNo) ? '<div class="infoline">包裹已退回倉 → 用新資料再寄出</div>' : ''}${nt.length?`<div class="mute" style="margin-top:3px">📝 ${esc(nt.join('｜'))}</div>`:''}</td>
+      <td>${p.ret||p.type==='配送異常'?`<select onchange="setPvCall(PREVIEW[${i}],this.value==='1');renderPreview()"><option value="" ${p.call?'':'selected'}>${p.ret?'📦 包裹已退回倉庫':'只記案件'}</option><option value="1" ${p.call?'selected':''}>📞 站所通知，還沒回來</option></select>${p.call?`<label class="f">原因<select onchange="PREVIEW[${i}].call.reason=this.value">${CALL_REASONS.map(r=>`<option ${r===p.call.reason?'selected':''}>${r}</option>`).join('')}</select></label><label class="f">保留到（不知道就空著）<input type="date" value="${esc(p.call.hold)}" onchange="PREVIEW[${i}].call.hold=this.value"></label>`:''}`:''}${p.ret?`<div class="mute">${esc(p.ret.contents)}</div>`:''}${p.ship?`<div>${esc(p.ship.contents).replace(/、/g,'<br>')}</div><div class="mute">SKU：${esc(p.ship.items).replace(/\n/g,'<br>')||'—'}</div>${p.ship.remark?`<div class="infoline">🚗 ${esc(p.ship.remark)}</div>`:''}`:''}${taskKindsFor(p.type, p.request, p.orderNo).map(k=>`<span class="tag tk">${k}</span>`).join('') || '<span class="mute">—</span>'}${['改地址','改電話'].includes(p.type) && packageInWarehouse(p.orderNo) ? '<div class="infoline">包裹已退回倉 → 用新資料再寄出</div>' : ''}${nt.length?`<div class="mute" style="margin-top:3px">📝 ${esc(nt.join('｜'))}</div>`:''}</td>
       <td><select onchange="PREVIEW[${i}].touched=true;PREVIEW[${i}].action=this.value;PREVIEW[${i}].chk=this.value!=='skip';renderPreview()">
         <option value="new" ${p.action==='new'?'selected':''}>新增案件</option>
         ${p.existing.length||p.batchOf?`<option value="merge" ${p.action==='merge'?'selected':''}>併入既有案件</option>`:''}
@@ -2110,6 +2194,7 @@ function commitPreview(){
   if(!list.length) return toast('沒有勾選');
   const noPid = list.filter(p => p.ret && !p.order && p.action === 'new' && !p.createPid);
   if(noPid.length) return alert(`${noPid.length} 筆在主檔找不到，請先在表格上方選「要放到哪個專案」：\n` + noPid.map(p => `${p.orderNo||'（無單號）'} ${p.reqName}`).join('\n'));
+  if(list.some(p => p.ship && !p.createPid)) return alert('請先選「建立為零星訂單到」哪個專案。');
   if(list.some(p => p.ret && !p.receivedAt)) return alert('有包裹沒填日期，請先填好。');
   if(list.some(p => isCallRow(p) && !p.receivedAt)) return alert('站所通知要填通知日，請先填好。');
   if(list.some(p => isCallRow(p) && p.call.hold && p.call.hold < p.receivedAt)) return alert('「保留到」比通知日還早，請確認。');
@@ -2144,13 +2229,14 @@ function commitList(list){
     } else {
       if(!p.order && p.createPid){
         // 零星單：用貼上的收件資料建立訂單，地址就是收件地址（不是「新地址」）
-        const o = createManualOrder(p.createPid, {orderNo:p.orderNo, name:p.reqName, phone:(p.reqPhone||'').split('/')[0], address:p.addrForNew, tracking:p.ret ? p.ret.tracking : '', contents:p.ret ? p.ret.contents : ''});
+        const o = createManualOrder(p.createPid, {orderNo:p.orderNo, name:p.reqName, phone:(p.reqPhone||'').split('/')[0], address:p.addrForNew, tracking:p.ret ? p.ret.tracking : '', contents:p.ret ? p.ret.contents : p.ship ? p.ship.contents : ''});
         if(p.ret){ o.seq = p.ret.seq; o.cod = p.ret.cod; saveOrders(p.createPid); }
         p.pid = p.createPid; p.orderNo = o.orderNo; p.order = o; p.newAddress = '';
         p.warns = p.warns.filter(w => w !== '出貨主檔找不到此訂單');
         if(p.type === '改地址' && !p.typeLabel) p.type = '再寄一次';
       }
       const c = makeCase({pid:p.pid, orderNo:p.orderNo, type:p.type, typeLabel:p.typeLabel, resp:p.resp, receivedAt:p.receivedAt, request:p.request, reqName:p.reqName, reqPhone:p.reqPhone, newPhone:p.newPhone||'', newAddress:p.newAddress||'', source:p.source, sourceFile:p.file||'', sourceKey:p.sourceKey, warnings:p.warns.slice()});
+      if(p.ship) c.tasks.forEach(t => { if(KINDS[t.kind].out) Object.assign(t, p.ship); });
       if(p.ret && p.back) applyReturn(c, p);
       if(p.ret && p.order && !p.order.tracking && p.ret.tracking){ p.order.tracking = p.ret.tracking; rebuildIndex(); saveOrders(p.pid); }
       if(isCallRow(p)) applyCallRow(c, p);
@@ -2547,6 +2633,7 @@ function findItemsInText(map, text){
 }
 /** 依案件類型判斷寄出 / 收回的商品 */
 function suggestItems(c, t, leg){
+  if(c.type === '另外出貨') return t && t.items || '';   // 貼上時已用完全相同的品名找過，找不到就讓人填，不猜
   const own = t && obItems(c.pid, leg === 'in' && t.kind === '來回件' ? t.retContents : t.contents); if(own) return own;
   const map = skuMapOf(c.pid); if(!map.length) return '';
   const req = c.request || '';
@@ -3052,7 +3139,7 @@ function renderShip(){
     const o = caseOrder(c) || {};
     const k = c.id + '|' + t.id;
     return `<tr><td><input type="checkbox" ${t.toOb?'disabled':''} ${!t.toOb&&SHIPSEL.has(k)?'checked':''} onchange="this.checked?SHIPSEL.add('${k}'):SHIPSEL.delete('${k}')"></td>
-      <td><span class="tag tk">${esc(t.kind)}</span></td><td><span class="tag ${t.state==='已建單'?'st-處理中':'st-待處理'}">${esc(t.state)}</span>${t.toOb ? `<div class="infoline">${t.toOb.name ? `阿空出貨中：${esc(t.toOb.name)}` : '已傳到阿空，等那邊建立專案'}${t.cod ? `<br>代收 $${esc(t.cod)}` : ''}</div><button class="b s" onclick="toObCancel('${c.id}','${t.id}')">取消傳送</button>` : ''}</td>
+      <td><span class="tag tk">${esc(t.kind)}</span></td><td><span class="tag ${t.state==='已建單'?'st-處理中':'st-待處理'}">${esc(t.state)}</span>${t.toOb ? `<div class="infoline">${t.toOb.name ? `阿空出貨中：${esc(t.toOb.name)}` : '已傳到阿空，等那邊建立專案'}${t.cod ? `<br>代收 $${esc(t.cod)}` : ''}</div><button class="b s" onclick="toObCancel('${c.id}','${t.id}')">取消傳送</button>` : ''}${t.carrier === 'Lalamove' ? `<div class="infoline">🚗 Lalamove</div><button class="b s p" onclick="lalaSent('${c.id}','${t.id}')">已叫車寄出</button>` : ''}</td>
       <td>${esc(o.seq||'')}</td><td>${esc(c.orderNo)}${KINDS[t.kind].out ? stopHtml(caseStop(c, t.id)) : ''}${t.reshipOk ? `<div class="infoline">已確認再寄：${esc(t.reshipOk.why)}</div>` : ''}</td><td>${esc(t.name)}</td><td>${esc(t.phone)}</td><td>${esc(t.address)}${c.newAddress?' <span class="tag st-處理中">新</span>':''}</td>
       <td>${esc(t.contents)||'<span class="warnline">未填</span>'}</td><td>${esc(t.remark)}</td><td>${t.items?esc(t.items).replace(/\n/g,'<br>'):'<span class="mute">—</span>'}</td>
       <td><a href="#" onclick="openCase('${c.id}');return false"><span class="tag ty ty-${esc(c.type)}">${esc(c.type)}</span></a></td></tr>`;
@@ -3101,7 +3188,7 @@ const toObSender = c => { const P = projOf(c.pid)||{}, o = caseOrder(c)||{}, ob 
 const toObPay = c => { const q = [c.request, c.notes].filter(Boolean).join('\n').match(/運費[：:]\s*(客人付|廠商付|倉庫吸收)/g), v = q ? q[q.length-1] : ''; return /客人/.test(v) ? 'cust' : /廠商/.test(v) ? 'vendor' : ''; };
 function toObNo(c, t){ const L = DB.cases.filter(x => x.orderNo === c.orderNo).sort((a,b) => (a.createdAt||'').localeCompare(b.createdAt||'')).flatMap(x => (x.tasks||[]).filter(y => KINDS[y.kind].out)); return L.findIndex(y => y.id === t.id) + 1; }
 async function toObSend(){
-  let rows = selectedShip(); if(!rows.length) return toast('請先勾選要傳到阿空的任務');
+  let rows = selectedShip(); if(!rows.length) return toast('請先勾選要傳到阿空的任務'); rows = noLala(rows); if(!rows.length) return;
   const n0 = rows.length; rows = rows.filter(({t}) => KINDS[t.kind].out && t.state === KINDS[t.kind].states[0]);
   if(!rows.length) return alert('勾選的都不能傳：\n「收回」不用寄出，請在阿空或新竹做退貨派遣；\n「已建單」的已經匯出過新竹檔，再傳會重複寄。');
   rows = await guardShip(rows); if(!rows) return; if(!rows.length) return toast('沒有要傳的任務');
@@ -3162,6 +3249,7 @@ function toObBack(it){
 async function exportHct(){
   let rows = selectedShip();
   if(!rows.length) return toast('請先勾選要匯出的任務');
+  rows = noLala(rows); if(!rows.length) return;
   rows = await guardShip(rows); if(!rows) return; if(!rows.length) return toast('沒有要匯出的任務');
   const noAddr = rows.filter(({t}) => !t.address || !t.phone || !t.name);
   if(noAddr.length && !confirm(`${noAddr.length} 筆缺 收件人/電話/地址：\n${noAddr.map(r=>r.c.orderNo).join('\n')}\n\n仍要匯出？`)) return;
@@ -3212,7 +3300,7 @@ function buildSGOutRows(rows){
     for(const it of items){
       const m = skuLookup(c.pid, it.sku);
       const v = {orderNo:c.orderNo, seq:o.seq || hctNoFor(t), name:t.name, phone:t.phone, address:t.address, sku:it.sku, qty:it.qty, itemName:it.name || (m && m.name) || '', remark:t.remark||'', contents:t.contents||'', shipNo, type:c.type, date:today(), mmdd:today().slice(5).replace('-','')};
-      out.push(tpl.map(([,f]) => f.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '').trim()));
+      out.push(tpl.map(([h,f]) => h === '配送方式' && t.carrier ? t.carrier : f.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '').replace('售後另外出貨', '另外出貨').trim()));
     }
   }
   return {out, miss};
